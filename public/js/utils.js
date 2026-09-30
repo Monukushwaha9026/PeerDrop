@@ -63,7 +63,7 @@ export class SpeedTracker {
       const timeDiffSec = (now - oldest.time) / 1000;
       const bytesDiff = currentBytes - oldest.bytes;
 
-      if (timeDiffSec > 0.1) {
+      if (timeDiffSec > 0.02 || (currentBytes > 128 * 1024 && timeDiffSec > 0.01)) {
         const instantSpeed = bytesDiff / timeDiffSec;
         // Exponential moving average for smooth display
         if (this.smoothedSpeed === 0) {

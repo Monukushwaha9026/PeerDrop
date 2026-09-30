@@ -86,8 +86,8 @@ export class FileSender {
 
     const getWatermarks = (size) => {
       return {
-        high: Math.max(512 * 1024, size * 4),
-        low: Math.max(128 * 1024, size * 2)
+        high: Math.max(3 * 1024 * 1024, size * 12), // 3 MB - 4 MB buffer ceiling to maximize BDP
+        low: Math.max(1024 * 1024, size * 4)        // 1 MB buffer floor so SCTP pipe never runs dry
       };
     };
 
@@ -109,11 +109,22 @@ export class FileSender {
       });
     };
 
+    let lastYieldTime = performance.now();
+
+    // Pipelined Disk Slicing: Pre-fetch first chunk asynchronously
+    let nextChunkPromise = file.slice(offset, offset + this.chunkSize).arrayBuffer();
+
     while (offset < totalBytes) {
       if (this.currentTransfer.cancelled) {
         console.log(`[FileSender] Transfer cancelled for ${file.name}`);
         this.emit('cancelled', { id: fileId });
         return;
+      }
+
+      // Handle seeking (e.g. resume from offset)
+      if (this.currentTransfer.offset !== offset) {
+        offset = this.currentTransfer.offset;
+        nextChunkPromise = file.slice(offset, offset + this.chunkSize).arrayBuffer();
       }
 
       // Check if paused - immediately await pausePromise
@@ -124,31 +135,21 @@ export class FileSender {
           });
         }
         await this.pausePromise;
+        lastYieldTime = performance.now();
         if (this.currentTransfer.cancelled) return;
       }
 
       // Dynamic Backpressure Control
       if (dataChannel.bufferedAmount > bufferHigh) {
-        const drainMs = await waitForBufferDrain();
-        // If buffer drain takes too long, throttle down chunk size
-        if (drainMs > 90) {
-          if (this.chunkSize === this.maxChunkSize) {
-            this.chunkSize = this.midChunkSize; // 256 KB -> 128 KB
-          } else if (this.chunkSize === this.midChunkSize) {
-            this.chunkSize = this.minChunkSize; // 128 KB -> 64 KB
-          }
-          const updated = getWatermarks(this.chunkSize);
-          bufferHigh = updated.high;
-          bufferLow = updated.low;
-          dataChannel.bufferedAmountLowThreshold = bufferLow;
-        }
+        await waitForBufferDrain();
+        lastYieldTime = performance.now(); // Awaiting event loop already yielded
       }
 
       // Continuous On-Time Speed-Driven Chunk Adaptation
       // Checks smoothed throughput and adapts chunk tier immediately
       const currentSpeed = this.speedTracker.smoothedSpeed;
-      if (offset >= 128 * 1024) {
-        if (currentSpeed >= 5 * 1024 * 1024) { // >= 5 MB/s -> 256 KB Ultra
+      if (offset >= 64 * 1024) {
+        if (currentSpeed >= 3.5 * 1024 * 1024) { // >= 3.5 MB/s -> 256 KB Ultra (Max SCTP size)
           if (this.chunkSize !== this.maxChunkSize) {
             this.chunkSize = this.maxChunkSize;
             const updated = getWatermarks(this.chunkSize);
@@ -156,7 +157,7 @@ export class FileSender {
             bufferLow = updated.low;
             dataChannel.bufferedAmountLowThreshold = bufferLow;
           }
-        } else if (currentSpeed >= 1.8 * 1024 * 1024) { // 1.8 - 5 MB/s -> 128 KB Turbo
+        } else if (currentSpeed >= 1.2 * 1024 * 1024) { // 1.2 - 3.5 MB/s -> 128 KB Turbo
           if (this.chunkSize !== this.midChunkSize && this.chunkSize !== this.maxChunkSize) {
             this.chunkSize = this.midChunkSize;
             const updated = getWatermarks(this.chunkSize);
@@ -167,10 +168,15 @@ export class FileSender {
         }
       }
 
-      const chunkSlice = file.slice(offset, offset + this.chunkSize);
-      const arrayBuffer = await chunkSlice.arrayBuffer();
-      const uint8 = new Uint8Array(arrayBuffer);
+      const arrayBuffer = await nextChunkPromise;
 
+      // Immediately initiate background disk read for NEXT chunk in parallel with send
+      const nextOffset = offset + arrayBuffer.byteLength;
+      if (nextOffset < totalBytes) {
+        nextChunkPromise = file.slice(nextOffset, nextOffset + this.chunkSize).arrayBuffer();
+      }
+
+      const uint8 = new Uint8Array(arrayBuffer);
       // Incremental streaming CRC-32 update
       runningCrc = crc32Update(runningCrc, uint8);
 
@@ -202,16 +208,18 @@ export class FileSender {
         isPaused: this.isPaused
       });
 
-      // Regular microtask yield every 3 chunks to ensure UI clicks (Pause/Cancel) are handled immediately
-      if (chunkCount % 3 === 0) {
+      // 60 FPS Event Loop Yielding: only yield if 16ms have elapsed without a yield
+      const now = performance.now();
+      if (now - lastYieldTime > 16) {
+        lastYieldTime = now;
         await new Promise(r => setTimeout(r, 0));
       }
     }
 
-    // 3. Compute Cryptographic Checksums (CRC-32 always, SHA-256 for files <= 100MB)
+    // 3. Compute Cryptographic Checksums (CRC-32 always bit-for-bit, SHA-256 for files <= 10MB)
     const crc32Hex = formatChecksum(runningCrc);
     let sha256Hex = null;
-    if (file.size <= 100 * 1024 * 1024) {
+    if (file.size <= 10 * 1024 * 1024) {
       try {
         const fullBuffer = await file.arrayBuffer();
         sha256Hex = await computeSha256(fullBuffer);

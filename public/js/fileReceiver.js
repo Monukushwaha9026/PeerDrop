@@ -145,8 +145,8 @@ export class FileReceiver {
         blob = new Blob(this.currentFile.chunks, { type: this.currentFile.mimeType });
         downloadUrl = URL.createObjectURL(blob);
 
-        // Calculate SHA-256 for verification if provided
-        if (endMsg.sha256 && this.currentFile.size <= 100 * 1024 * 1024) {
+        // Calculate SHA-256 for verification if provided (for files <= 10MB)
+        if (endMsg.sha256 && this.currentFile.size <= 10 * 1024 * 1024) {
           try {
             const buf = await blob.arrayBuffer();
             calculatedSha256 = await computeSha256(buf);
