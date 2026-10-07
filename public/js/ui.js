@@ -56,6 +56,7 @@ export class UIManager {
     this.senderEta = document.getElementById('sender-eta');
     this.senderBadge = document.getElementById('sender-badge');
     this.senderTierBadge = document.getElementById('sender-tier-badge');
+    this.senderNetworkBadge = document.getElementById('sender-network-badge');
     this.btnCancelSender = document.getElementById('btn-cancel-sender');
     this.btnPauseSender = document.getElementById('btn-pause-sender');
 
@@ -69,6 +70,7 @@ export class UIManager {
     this.receiverEta = document.getElementById('receiver-eta');
     this.receiverBadge = document.getElementById('receiver-badge');
     this.receiverStreamBadge = document.getElementById('receiver-stream-badge');
+    this.receiverNetworkBadge = document.getElementById('receiver-network-badge');
     this.btnCancelReceiver = document.getElementById('btn-cancel-receiver');
     this.btnPauseReceiver = document.getElementById('btn-pause-receiver');
 
@@ -602,6 +604,28 @@ export class UIManager {
         this.btnPauseSender.textContent = 'Pause';
         this.btnPauseSender.classList.remove('paused');
       }
+    }
+  }
+
+  updateNetworkBadge(profile) {
+    if (!profile) return;
+    const text = `${profile.icon || ''} ${profile.label || 'Connected'}`.trim();
+    const className = `network-link-badge ${profile.badgeClass || 'badge-wifi'}`;
+
+    if (this.senderNetworkBadge) {
+      this.senderNetworkBadge.textContent = text;
+      this.senderNetworkBadge.className = className;
+      this.senderNetworkBadge.style.display = 'inline-flex';
+    }
+
+    if (this.receiverNetworkBadge) {
+      this.receiverNetworkBadge.textContent = text;
+      this.receiverNetworkBadge.className = className;
+      this.receiverNetworkBadge.style.display = 'inline-flex';
+    }
+
+    if (this.transportInfo) {
+      this.transportInfo.textContent = `${profile.label} · Encrypted P2P`;
     }
   }
 

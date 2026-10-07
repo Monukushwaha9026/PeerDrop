@@ -4,6 +4,7 @@ import { WebRTCManager } from './webrtc.js';
 import { UIManager } from './ui.js';
 import { FileSender } from './fileSender.js';
 import { FileReceiver } from './fileReceiver.js';
+import { NetworkDetector } from './networkDetector.js';
 import { formatBytes } from './utils.js';
 
 class App {
@@ -11,6 +12,7 @@ class App {
     this.signaling = new SignalingClient();
     this.webrtc = new WebRTCManager(this.signaling);
     this.ui = new UIManager();
+    this.networkDetector = new NetworkDetector();
     this.fileSender = new FileSender();
     this.fileReceiver = new FileReceiver();
 
@@ -161,6 +163,20 @@ class App {
       this.ui.showToast('Network disconnected');
       this.ui.setGlobalStatus('error', 'Offline');
       this.handleDisconnect('Device went offline');
+    });
+
+    this.networkDetector.on('network-change', async () => {
+      if (this.webrtc.peerConnection && this.webrtc.peerConnection.connectionState === 'connected') {
+        const profile = await this.networkDetector.analyzePeerConnection(this.webrtc.peerConnection);
+        this.fileSender.applyProfile(profile);
+        this.ui.updateNetworkBadge(profile);
+        this.ui.showToast(`Switched profile: ${profile.label}`);
+      }
+    });
+
+    this.networkDetector.on('profile-selected', ({ profile }) => {
+      this.fileSender.applyProfile(profile);
+      this.ui.updateNetworkBadge(profile);
     });
   }
 
@@ -456,6 +472,9 @@ class App {
     // FileSender Event Listeners
     this.fileSender.on('start', (metadata) => {
       this.ui.showSenderProgress(metadata);
+      if (this.networkDetector?.currentProfile) {
+        this.ui.updateNetworkBadge(this.networkDetector.currentProfile);
+      }
     });
 
     this.fileSender.on('progress', ({ bytesSent, totalBytes, percent, speedFormatted, etaFormatted, chunkTier, isPaused }) => {
@@ -503,6 +522,9 @@ class App {
     // FileReceiver Event Listeners
     this.fileReceiver.on('start', (fileInfo) => {
       this.ui.showReceiverProgress(fileInfo, fileInfo.size, fileInfo.isDirectStream);
+      if (this.networkDetector?.currentProfile) {
+        this.ui.updateNetworkBadge(this.networkDetector.currentProfile);
+      }
     });
 
     this.fileReceiver.on('progress', ({ bytesReceived, totalBytes, percent, speedFormatted, etaFormatted, isDirectStream, isPaused }) => {
@@ -686,11 +708,20 @@ class App {
   }
 
   bindWebRTCEvents() {
-    this.webrtc.on('connectionstatechange', (state) => {
+    this.webrtc.on('connectionstatechange', async (state) => {
       console.log('[App] RTCPeerConnection state:', state);
       if (state === 'connected') {
         this.clearConnectingTimeout();
         this.ui.setNegotiationStatus('P2P Connection Established');
+
+        // Analyze connection type and candidate topology (LAN vs Wi-Fi vs Cellular vs Relay)
+        setTimeout(async () => {
+          if (this.webrtc.peerConnection) {
+            const profile = await this.networkDetector.analyzePeerConnection(this.webrtc.peerConnection);
+            this.fileSender.applyProfile(profile);
+            this.ui.updateNetworkBadge(profile);
+          }
+        }, 100);
       } else if (state === 'disconnected') {
         this.ui.setGlobalStatus('connecting', 'Reconnecting link...');
       } else if (state === 'failed') {
@@ -706,7 +737,7 @@ class App {
       }
     });
 
-    this.webrtc.on('datachannel-open', () => {
+    this.webrtc.on('datachannel-open', async () => {
       this.clearConnectingTimeout();
       console.log('[App] RTCDataChannel is open and ready for data transfer!');
       this.saveSession('connected');
@@ -714,6 +745,12 @@ class App {
       this.ui.setGlobalStatus('connected', 'Connected');
       this.ui.showToast('Direct peer-to-peer connection established!');
       this.ui.showFileDropZone();
+
+      if (this.webrtc.peerConnection) {
+        const profile = await this.networkDetector.analyzePeerConnection(this.webrtc.peerConnection);
+        this.fileSender.applyProfile(profile);
+        this.ui.updateNetworkBadge(profile);
+      }
     });
 
     this.webrtc.on('datachannel-close', () => {
@@ -856,5 +893,5 @@ class App {
 
 // Start application when DOM is ready
 window.addEventListener('DOMContentLoaded', () => {
-  new App();
+  window.peerDropApp = new App();
 });

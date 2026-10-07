@@ -1,11 +1,13 @@
 // public/js/fileSender.js - Speed-Driven Adaptive Chunking, Non-Blocking Backpressure & Bulletproof Pause/Resume
 import { SpeedTracker, crc32Update, formatChecksum, computeSha256, formatChunkTier } from './utils.js';
+import { NETWORK_PROFILES } from './networkDetector.js';
 
 export class FileSender {
   constructor(initialChunkSize = 64 * 1024) {
-    this.minChunkSize = 64 * 1024;      // 64 KB baseline
-    this.midChunkSize = 128 * 1024;     // 128 KB turbo tier
-    this.maxChunkSize = 256 * 1024;     // 256 KB ultra tier
+    this.currentProfile = NETWORK_PROFILES.WIFI_BROADBAND;
+    this.minChunkSize = this.currentProfile.minChunkSize;
+    this.midChunkSize = this.currentProfile.midChunkSize;
+    this.maxChunkSize = this.currentProfile.maxChunkSize;
     this.chunkSize = initialChunkSize;
     this.currentTransfer = null;
     this.speedTracker = new SpeedTracker();
@@ -14,6 +16,16 @@ export class FileSender {
     this.isPaused = false;
     this.pausePromise = null;
     this.pauseResolver = null;
+  }
+
+  applyProfile(profile) {
+    if (!profile) return;
+    this.currentProfile = profile;
+    this.minChunkSize = profile.minChunkSize;
+    this.midChunkSize = profile.midChunkSize;
+    this.maxChunkSize = profile.maxChunkSize;
+    this.chunkSize = Math.min(this.chunkSize || profile.initialChunkSize, profile.maxChunkSize);
+    console.log(`[FileSender] Applied network profile: ${profile.label} (Max: ${profile.maxChunkSize / 1024}KB, High Watermark: ${profile.bufferHigh / 1024}KB)`);
   }
 
   on(event, callback) {
@@ -83,11 +95,12 @@ export class FileSender {
     const totalBytes = file.size;
     let runningCrc = 0;
     let chunkCount = 0;
+    const profile = this.currentProfile || NETWORK_PROFILES.WIFI_BROADBAND;
 
     const getWatermarks = (size) => {
       return {
-        high: Math.max(3 * 1024 * 1024, size * 12), // 3 MB - 4 MB buffer ceiling to maximize BDP
-        low: Math.max(1024 * 1024, size * 4)        // 1 MB buffer floor so SCTP pipe never runs dry
+        high: profile.bufferHigh || Math.max(3 * 1024 * 1024, size * 12),
+        low: profile.bufferLow || Math.max(1024 * 1024, size * 4)
       };
     };
 
@@ -145,11 +158,10 @@ export class FileSender {
         lastYieldTime = performance.now(); // Awaiting event loop already yielded
       }
 
-      // Continuous On-Time Speed-Driven Chunk Adaptation
-      // Checks smoothed throughput and adapts chunk tier immediately
+      // Continuous On-Time Speed-Driven Chunk Adaptation (bounded by active profile ceiling)
       const currentSpeed = this.speedTracker.smoothedSpeed;
       if (offset >= 64 * 1024) {
-        if (currentSpeed >= 3.5 * 1024 * 1024) { // >= 3.5 MB/s -> 256 KB Ultra (Max SCTP size)
+        if (currentSpeed >= 3.5 * 1024 * 1024 && this.maxChunkSize >= 256 * 1024) {
           if (this.chunkSize !== this.maxChunkSize) {
             this.chunkSize = this.maxChunkSize;
             const updated = getWatermarks(this.chunkSize);
@@ -157,7 +169,7 @@ export class FileSender {
             bufferLow = updated.low;
             dataChannel.bufferedAmountLowThreshold = bufferLow;
           }
-        } else if (currentSpeed >= 1.2 * 1024 * 1024) { // 1.2 - 3.5 MB/s -> 128 KB Turbo
+        } else if (currentSpeed >= 1.2 * 1024 * 1024 && this.maxChunkSize >= 128 * 1024) {
           if (this.chunkSize !== this.midChunkSize && this.chunkSize !== this.maxChunkSize) {
             this.chunkSize = this.midChunkSize;
             const updated = getWatermarks(this.chunkSize);
