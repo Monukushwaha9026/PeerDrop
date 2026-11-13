@@ -1,3 +1,22 @@
+export function gatherClientTelemetry() {
+  const isMobile = (typeof window !== 'undefined' && (
+    /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini/i.test(navigator.userAgent) ||
+    window.innerWidth <= 768
+  ));
+  const conn = (typeof navigator !== 'undefined' && (navigator.connection || navigator.mozConnection || navigator.webkitConnection)) || null;
+
+  return {
+    deviceType: isMobile ? 'mobile' : 'desktop',
+    cores: (typeof navigator !== 'undefined' && navigator.hardwareConcurrency) || 4,
+    ramEstimateGB: (typeof navigator !== 'undefined' && navigator.deviceMemory) || (isMobile ? 3 : 8),
+    saveData: Boolean(conn?.saveData),
+    effectiveType: conn?.effectiveType || '4g',
+    downlink: conn?.downlink || 10,
+    rtt: conn?.rtt || 50,
+    hasFileSystemAccess: typeof window !== 'undefined' && typeof window.showSaveFilePicker === 'function'
+  };
+}
+
 // public/js/signaling.js - Client WebSocket Signaling Client with Session Reconnection
 export class SignalingClient {
   constructor() {
@@ -132,6 +151,9 @@ export class SignalingClient {
       case 'room-joined':
         this.emit('room-joined', { code, role, peerId });
         break;
+      case 'transfer-recipe':
+        this.emit('transfer-recipe', message.recipe);
+        break;
       case 'session-reconnected':
         this.emit('session-reconnected', { code, role, peerId, hasPartner });
         break;
@@ -173,22 +195,27 @@ export class SignalingClient {
     return true;
   }
 
-  createRoom() {
-    return this.send('create-room', { peerId: this.peerId });
-  }
-
-  joinRoom(code) {
-    return this.send('join-room', { 
-      code: (code || '').trim().toUpperCase(),
-      peerId: this.peerId
+  createRoom(customTelemetry = null) {
+    return this.send('create-room', { 
+      peerId: this.peerId,
+      telemetry: customTelemetry || gatherClientTelemetry()
     });
   }
 
-  reconnectSession(code, role = null) {
+  joinRoom(code, customTelemetry = null) {
+    return this.send('join-room', { 
+      code: (code || '').trim().toUpperCase(),
+      peerId: this.peerId,
+      telemetry: customTelemetry || gatherClientTelemetry()
+    });
+  }
+
+  reconnectSession(code, role = null, customTelemetry = null) {
     return this.send('reconnect-session', {
       code: (code || '').trim().toUpperCase(),
       peerId: this.peerId,
-      role
+      role,
+      telemetry: customTelemetry || gatherClientTelemetry()
     });
   }
 

@@ -143,3 +143,43 @@ export function formatChunkTier(chunkSize) {
   return '64 KB Base';
 }
 
+// ============================================================================
+// Multi-DataChannel Chunk Framing Protocol (16-Byte Header)
+// Byte 0..3:   'PDCK' Magic (0x5044434B)
+// Byte 4..7:   chunkIndex (Uint32BE)
+// Byte 8..15:  byteOffset (Uint64BE / BigInt / high & low 32-bit)
+// Byte 16..N:  Raw payload bytes
+// ============================================================================
+export const CHUNK_MAGIC = 0x5044434B; // 'PDCK'
+
+export function frameChunk(chunkIndex, byteOffset, rawArrayBuffer) {
+  const headerSize = 16;
+  const totalLength = headerSize + rawArrayBuffer.byteLength;
+  const buffer = new ArrayBuffer(totalLength);
+  const view = new DataView(buffer);
+
+  view.setUint32(0, CHUNK_MAGIC, false);
+  view.setUint32(4, chunkIndex, false);
+  const high = Math.floor(byteOffset / 0x100000000);
+  const low = byteOffset >>> 0;
+  view.setUint32(8, high, false);
+  view.setUint32(12, low, false);
+
+  new Uint8Array(buffer, headerSize).set(new Uint8Array(rawArrayBuffer));
+  return buffer;
+}
+
+export function unframeChunk(arrayBuffer) {
+  if (arrayBuffer && arrayBuffer.byteLength >= 16) {
+    const view = new DataView(arrayBuffer);
+    if (view.getUint32(0, false) === CHUNK_MAGIC) {
+      const chunkIndex = view.getUint32(4, false);
+      const high = view.getUint32(8, false);
+      const low = view.getUint32(12, false);
+      const offset = (high * 0x100000000) + low;
+      const payload = arrayBuffer.slice(16);
+      return { chunkIndex, offset, payload, framed: true };
+    }
+  }
+  return { chunkIndex: 0, offset: 0, payload: arrayBuffer, framed: false };
+}

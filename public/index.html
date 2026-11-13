@@ -16,130 +16,11 @@
     <div class="atmos-glow glow-right"></div>
     <div class="atmos-glow glow-lower"></div>
 
+    <!-- Interactive Celestial Starfield Canvas -->
+    <canvas id="starfield-canvas" class="starfield-canvas"></canvas>
+
     <!-- Diagonal Luminous Light Streak across curved glass -->
     <div class="liquid-streak"></div>
-
-    <!-- Fluid Glass Shape 1: Top-Right Organic Glass Wave -->
-    <div class="liquid-shape shape-top-right">
-      <svg viewBox="0 0 700 700" preserveAspectRatio="none">
-        <defs>
-          <linearGradient id="grad-tr" x1="0%" y1="0%" x2="100%" y2="100%">
-            <stop offset="0%" stop-color="var(--liquid-blue-light)" stop-opacity="0.8"/>
-            <stop offset="35%" stop-color="var(--liquid-lavender)" stop-opacity="0.55"/>
-            <stop offset="70%" stop-color="var(--liquid-blue-deep)" stop-opacity="0.25"/>
-            <stop offset="100%" stop-color="transparent" stop-opacity="0"/>
-          </linearGradient>
-          <linearGradient id="caustic-tr" x1="0%" y1="0%" x2="100%" y2="100%">
-            <stop offset="0%" stop-color="var(--liquid-specular-white)"/>
-            <stop offset="45%" stop-color="rgba(255, 255, 255, 0.75)"/>
-            <stop offset="80%" stop-color="rgba(200, 230, 255, 0.3)"/>
-            <stop offset="100%" stop-color="transparent"/>
-          </linearGradient>
-          <filter id="glass-blur-tr" x="-20%" y="-20%" width="140%" height="140%">
-            <feGaussianBlur stdDeviation="28" result="blur"/>
-          </filter>
-        </defs>
-        <path class="glass-body" d="M 120,0 C 260,110 390,140 440,290 C 490,440 380,540 680,620 L 700,0 Z" fill="url(#grad-tr)" filter="url(#glass-blur-tr)"/>
-        <path class="glass-edge" d="M 120,0 C 260,110 390,140 440,290 C 490,440 380,540 680,620" fill="none" stroke="url(#caustic-tr)" stroke-width="3" stroke-linecap="round"/>
-      </svg>
-    </div>
-
-    <!-- Fluid Glass Shape 2: Bottom-Left Flowing Lavender/Blue Shape -->
-    <div class="liquid-shape shape-bottom-left">
-      <svg viewBox="0 0 700 700" preserveAspectRatio="none">
-        <defs>
-          <linearGradient id="grad-bl" x1="100%" y1="0%" x2="0%" y2="100%">
-            <stop offset="0%" stop-color="transparent" stop-opacity="0"/>
-            <stop offset="28%" stop-color="var(--liquid-lavender)" stop-opacity="0.35"/>
-            <stop offset="65%" stop-color="var(--liquid-blue-light)" stop-opacity="0.7"/>
-            <stop offset="100%" stop-color="var(--liquid-blue-deep)" stop-opacity="0.85"/>
-          </linearGradient>
-          <linearGradient id="caustic-bl" x1="100%" y1="0%" x2="0%" y2="100%">
-            <stop offset="0%" stop-color="transparent"/>
-            <stop offset="35%" stop-color="rgba(255, 255, 255, 0.35)"/>
-            <stop offset="70%" stop-color="var(--liquid-specular-white)"/>
-            <stop offset="100%" stop-color="rgba(215, 230, 255, 0.8)"/>
-          </linearGradient>
-          <filter id="glass-blur-bl" x="-20%" y="-20%" width="140%" height="140%">
-            <feGaussianBlur stdDeviation="30" result="blur"/>
-          </filter>
-        </defs>
-        <path class="glass-body" d="M 0,180 C 140,210 290,290 330,410 C 370,530 290,590 400,680 L 0,700 Z" fill="url(#grad-bl)" filter="url(#glass-blur-bl)"/>
-        <path class="glass-edge" d="M 0,180 C 140,210 290,290 330,410 C 370,530 290,590 400,680" fill="none" stroke="url(#caustic-bl)" stroke-width="3" stroke-linecap="round"/>
-      </svg>
-    </div>
-
-    <!-- Fluid Glass Shape 3: Bottom-Right Curved Pale-Blue Form -->
-    <div class="liquid-shape shape-bottom-right">
-      <svg viewBox="0 0 650 650" preserveAspectRatio="none">
-        <defs>
-          <linearGradient id="grad-br" x1="0%" y1="0%" x2="100%" y2="100%">
-            <stop offset="0%" stop-color="transparent" stop-opacity="0"/>
-            <stop offset="38%" stop-color="var(--liquid-sky-soft)" stop-opacity="0.35"/>
-            <stop offset="72%" stop-color="var(--liquid-blue-light)" stop-opacity="0.65"/>
-            <stop offset="100%" stop-color="var(--liquid-lavender)" stop-opacity="0.75"/>
-          </linearGradient>
-          <linearGradient id="caustic-br" x1="0%" y1="0%" x2="100%" y2="100%">
-            <stop offset="0%" stop-color="transparent"/>
-            <stop offset="40%" stop-color="rgba(255, 255, 255, 0.45)"/>
-            <stop offset="78%" stop-color="var(--liquid-specular-white)"/>
-            <stop offset="100%" stop-color="rgba(215, 235, 255, 0.75)"/>
-          </linearGradient>
-          <filter id="glass-blur-br" x="-20%" y="-20%" width="140%" height="140%">
-            <feGaussianBlur stdDeviation="28" result="blur"/>
-          </filter>
-        </defs>
-        <path class="glass-body" d="M 220,650 C 270,510 400,410 500,340 C 570,290 610,250 650,210 L 650,650 Z" fill="url(#grad-br)" filter="url(#glass-blur-br)"/>
-        <path class="glass-edge" d="M 220,650 C 270,510 400,410 500,340 C 570,290 610,250 650,210" fill="none" stroke="url(#caustic-br)" stroke-width="2.5" stroke-linecap="round"/>
-      </svg>
-    </div>
-
-    <!-- Fluid Glass Shape 4: Left-Side Inflow Wave -->
-    <div class="liquid-shape shape-left">
-      <svg viewBox="0 0 550 700" preserveAspectRatio="none">
-        <defs>
-          <linearGradient id="grad-l" x1="0%" y1="50%" x2="100%" y2="50%">
-            <stop offset="0%" stop-color="var(--liquid-blue-deep)" stop-opacity="0.6"/>
-            <stop offset="50%" stop-color="var(--liquid-blue-light)" stop-opacity="0.38"/>
-            <stop offset="82%" stop-color="var(--liquid-sky-soft)" stop-opacity="0.14"/>
-            <stop offset="100%" stop-color="transparent" stop-opacity="0"/>
-          </linearGradient>
-          <linearGradient id="caustic-l" x1="0%" y1="0%" x2="100%" y2="100%">
-            <stop offset="0%" stop-color="transparent"/>
-            <stop offset="25%" stop-color="rgba(255, 255, 255, 0.7)"/>
-            <stop offset="65%" stop-color="var(--liquid-specular-white)"/>
-            <stop offset="100%" stop-color="transparent"/>
-          </linearGradient>
-          <filter id="glass-blur-l" x="-20%" y="-20%" width="140%" height="140%">
-            <feGaussianBlur stdDeviation="30" result="blur"/>
-          </filter>
-        </defs>
-        <path class="glass-body" d="M 0,90 C 200,130 310,270 280,410 C 240,550 140,590 0,640 Z" fill="url(#grad-l)" filter="url(#glass-blur-l)"/>
-        <path class="glass-edge" d="M 0,90 C 200,130 310,270 280,410 C 240,550 140,590 0,640" fill="none" stroke="url(#caustic-l)" stroke-width="2.5" stroke-linecap="round"/>
-      </svg>
-    </div>
-
-    <!-- Glowing Specular Glints / Star Flares -->
-    <div class="light-flare flare-1" aria-hidden="true">
-      <div class="flare-core"></div>
-      <div class="flare-h"></div>
-      <div class="flare-v"></div>
-    </div>
-    <div class="light-flare flare-2" aria-hidden="true">
-      <div class="flare-core"></div>
-      <div class="flare-h"></div>
-      <div class="flare-v"></div>
-    </div>
-    <div class="light-flare flare-3" aria-hidden="true">
-      <div class="flare-core"></div>
-      <div class="flare-h"></div>
-      <div class="flare-v"></div>
-    </div>
-    <div class="light-flare flare-4" aria-hidden="true">
-      <div class="flare-core"></div>
-      <div class="flare-h"></div>
-      <div class="flare-v"></div>
-    </div>
   </div>
 
   <div class="app-container">
@@ -151,7 +32,6 @@
         </div>
         <div class="brand-text">
           <span class="brand-name">PeerDrop</span>
-          <span class="brand-badge">P2P</span>
         </div>
       </div>
       
@@ -342,10 +222,7 @@
       <section id="view-connected" class="view">
         <!-- Connected Header with iOS Status Pill and Room Details -->
         <div class="connected-header stagger-item stagger-1">
-          <div class="connected-badge">
-            <span class="status-indicator-dot connected"></span>
-            <span>Connected</span>
-          </div>
+          
           <div class="room-pill">
             <span class="room-label">Room:</span>
             <strong id="connected-room-code">------</strong>
@@ -430,8 +307,6 @@
                   </svg>
                   <span>Select File</span>
                 </button>
-                
-                <div class="drop-privacy-hint">Direct to peer &middot; No cloud storage</div>
               </div>
 
               <!-- Selected File Preview (Ready to Send) -->
@@ -630,15 +505,6 @@
                   <span class="dot"></span>
                 </div>
                 <span class="typing-text">Peer is typing...</span>
-              </div>
-
-              <!-- Quick Response Chips -->
-              <div class="chat-quick-chips" id="chat-quick-chips">
-                <button id="btn-send-hello" type="button" class="quick-chip" data-text="Hello World! 🌐 (Direct P2P)">Hello 👋</button>
-                <button type="button" class="quick-chip" data-text="Got it! 👍">Got it! 👍</button>
-                <button type="button" class="quick-chip" data-text="Sent! 🚀">Sent! 🚀</button>
-                <button type="button" class="quick-chip" data-text="Wait a sec ⏳">Wait ⏳</button>
-                <button type="button" class="quick-chip" data-text="Thanks! 🙌">Thanks! 🙌</button>
               </div>
 
               <!-- Input Area -->

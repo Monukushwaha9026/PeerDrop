@@ -4,5 +4,6 @@ node_modules/
 *.log
 npm-debug.log*
 test/screenshots/
-test/*.bin
+test/fixtures/
+**/*.bin
 

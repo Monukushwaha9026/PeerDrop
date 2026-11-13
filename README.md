@@ -3,22 +3,27 @@
 > **Seamless, blazing-fast, peer-to-peer file sharing directly between devices in your browser.**  
 > No file size limits. No intermediate servers. No cloud storage.
 
-[![Live Demo](https://img.shields.io/badge/Live%20Demo-peerdrop--y6w5.onrender.com-0071e3?style=for-the-badge&logo=render&logoColor=white)](https://peerdrop-y6w5.onrender.com)
+[![Live Demo](https://img.shields.io/badge/Live%20Demo-peerdrop--5ra9.onrender.com-0071e3?style=for-the-badge&logo=render&logoColor=white)](https://peerdrop-5ra9.onrender.com/)
 [![WebRTC](https://img.shields.io/badge/WebRTC-P2P%20DataChannel-34c759?style=for-the-badge)](https://webrtc.org/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg?style=for-the-badge)](LICENSE)
 
-🔗 **Live App**: [https://peerdrop-y6w5.onrender.com](https://peerdrop-y6w5.onrender.com)
+🔗 **Live App**: [https://peerdrop-5ra9.onrender.com/](https://peerdrop-5ra9.onrender.com/)
 
 ---
 
 ## ✨ Features
 
-- **🚀 Direct P2P Transfers**: Files are transferred directly between peers via **WebRTC DataChannels** with chunked streaming and adaptive backpressure.
-- **🍏 Apple-Inspired Liquid Glass UI**: Clean frosted glass aesthetics, fluid spring physics, light/dark mode, and responsive layout for desktop and mobile.
-- **📱 Instant Pairing**: Connect devices effortlessly using a **6-digit room code**, one-tap **deep link**, or by scanning an SVG **QR Code** with your phone's camera.
-- **🔄 Session Resilience**: Connections survive unexpected page reloads and network blips through a smart grace-period and auto-reconnect handshake.
-- **📊 Real-Time Metrics**: Live progress bars, transfer speed indicators (MB/s), and calculated time remaining (ETA).
-- **🔒 Privacy First**: Your files never touch a server or hard drive—transfers happen entirely memory-to-memory across encrypted peer connections.
+- **🚀 Multi-DataChannel Striping (4x Channels)**: Files are striped and transferred concurrently across up to 4 parallel WebRTC DataChannels with 16-byte `PDCK` binary framing, eliminating SCTP head-of-line blocking and saturating local bandwidth.
+- **🧠 Server-Driven Adaptive Policy Engine**: Automatically evaluates peer device telemetry (CPU cores, RAM, battery, network link) on the server to dynamically dispatch tailored transfer recipes (`GIGABIT_LAN_BEAST`, `WIFI_LOCAL_TURBO`, `CELLULAR_5G_BURST`, `CELLULAR_LTE_PACED`) and specialized modular engines (`engine-desktop-turbo.js` vs. `engine-mobile-lite.js`).
+- **⚡ Direct-to-Disk Streaming (Zero-RAM Overhead)**: Native Chromium File System Access API integration (`showSaveFilePicker`) writes incoming chunks directly to disk at their exact byte offsets, enabling 5GB–10GB+ file transfers with a constant ~30 MB RAM footprint.
+- **🛡️ Cryptographic Bit-for-Bit Integrity**: Computes streaming CRC-32 (pre-computed 256-entry table) and SHA-256 in real time without memory copies, awarding a verified green shield badge upon mathematical equality.
+- **💬 Encrypted P2P Secret Chat**: Direct peer-to-peer messaging channel with live typing indicators, delivery receipts, unread message badges, and instant history clearing.
+- **🍏 Apple Liquid Glass UI & Interactive Starfield**: Frosted glassmorphism (`backdrop-filter: blur(30px)`), smooth card height transitions, and an interactive 2D Canvas celestial starfield that dynamically illuminates and weaves micro-constellations on mouse hover.
+- **📱 Instant Pairing & Deep Linking**: Connect devices effortlessly using a **6-character room code** (`X7K9-P2`), one-tap **deep link**, or by scanning a vector SVG **QR Code** with a phone camera.
+- **🔄 Session Resilience**: Connections survive unexpected page reloads and network blips through a 15-second grace period and auto-reconnect handshake with byte-offset seek resume.
+- **🔒 Privacy First**: Your files never touch a server or cloud storage—transfers happen entirely device-to-device across encrypted peer tunnels.
+
+> 📖 **Deep Technical Details**: For complete architectural diagrams, protocol specs, and algorithmic workflows, see [SYSTEM_ARCHITECTURE.md](SYSTEM_ARCHITECTURE.md).
 
 ---
 

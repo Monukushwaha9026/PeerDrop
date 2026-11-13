@@ -1,5 +1,5 @@
-// public/js/fileReceiver.js - File Chunk Reassembly, Fast Direct-to-Disk Streaming, Checksums & Pause/Resume
-import { SpeedTracker, crc32Update, formatChecksum, computeSha256 } from './utils.js';
+// public/js/fileReceiver.js - Multi-DataChannel Reassembly, Direct-to-Disk Stream & Checksums
+import { SpeedTracker, crc32Update, formatChecksum, computeSha256, unframeChunk } from './utils.js';
 
 export class FileReceiver {
   constructor() {
@@ -37,6 +37,12 @@ export class FileReceiver {
     }
   }
 
+  applyRecipe(recipe) {
+    if (!recipe) return;
+    this.currentRecipe = recipe;
+    console.log(`[FileReceiver] Applied server recipe: ${recipe.policy} (Engine: ${recipe.engineModule})`);
+  }
+
   setDirectStreamWritable(writableStream) {
     this.directStreamWritable = writableStream;
   }
@@ -55,6 +61,7 @@ export class FileReceiver {
       mimeType: metadata.mimeType || 'application/octet-stream',
       receivedBytes: 0,
       chunks: [],
+      isFramed: false,
       runningCrc: 0,
       writableStream: this.directStreamWritable,
       streamWritePromise: Promise.resolve(),
@@ -71,25 +78,45 @@ export class FileReceiver {
       return;
     }
 
-    const uint8 = new Uint8Array(arrayBuffer);
-    this.currentFile.runningCrc = crc32Update(this.currentFile.runningCrc, uint8);
-    this.currentFile.receivedBytes += arrayBuffer.byteLength;
+    const { chunkIndex, offset, payload, framed } = unframeChunk(arrayBuffer);
 
-    if (this.currentFile.isDirectStream && this.currentFile.writableStream) {
-      // Pipelined async write: non-blocking to maximize network packet ingestion
-      this.currentFile.streamWritePromise = this.currentFile.streamWritePromise
-        .then(() => this.currentFile.writableStream.write(arrayBuffer))
-        .catch(err => console.error('[FileReceiver] Error writing direct stream chunk:', err));
+    if (framed) {
+      this.currentFile.isFramed = true;
+      this.currentFile.receivedBytes += payload.byteLength;
+
+      if (this.currentFile.isDirectStream && this.currentFile.writableStream) {
+        // Direct stream: seek to chunk's exact byte offset and write non-blocking
+        this.currentFile.streamWritePromise = this.currentFile.streamWritePromise
+          .then(async () => {
+            if (typeof this.currentFile.writableStream.seek === 'function') {
+              await this.currentFile.writableStream.seek(offset);
+            }
+            await this.currentFile.writableStream.write(payload);
+          })
+          .catch(err => console.error('[FileReceiver] Error writing direct stream chunk:', err));
+      } else {
+        // Store in index-ordered array for out-of-order multi-channel reassembly
+        this.currentFile.chunks[chunkIndex] = payload;
+      }
     } else {
-      // Memory Fallback: Accumulate chunks for Blob creation
-      this.currentFile.chunks.push(arrayBuffer);
+      // Legacy sequential unframed fallback
+      const uint8 = new Uint8Array(arrayBuffer);
+      this.currentFile.runningCrc = crc32Update(this.currentFile.runningCrc, uint8);
+      this.currentFile.receivedBytes += arrayBuffer.byteLength;
+
+      if (this.currentFile.isDirectStream && this.currentFile.writableStream) {
+        this.currentFile.streamWritePromise = this.currentFile.streamWritePromise
+          .then(() => this.currentFile.writableStream.write(arrayBuffer))
+          .catch(err => console.error('[FileReceiver] Error writing direct stream chunk:', err));
+      } else {
+        this.currentFile.chunks.push(arrayBuffer);
+      }
     }
 
     const totalBytes = this.currentFile.size;
     const now = performance.now();
 
     // High-performance throttling: Update UI progress at ~20 FPS (every 50ms) or at 100% completion
-    // Eliminates hundreds of unnecessary DOM repaints per second, dramatically increasing throughput
     if (!this.lastProgressEmit || now - this.lastProgressEmit >= 50 || this.currentFile.receivedBytes >= totalBytes) {
       this.lastProgressEmit = now;
       const percent = totalBytes > 0 
@@ -115,7 +142,20 @@ export class FileReceiver {
 
     console.log(`[FileReceiver] Reassembling file: ${this.currentFile.name} (${this.currentFile.receivedBytes} bytes)`);
 
-    const calculatedCrc = formatChecksum(this.currentFile.runningCrc);
+    let calculatedCrc = null;
+    if (this.currentFile.isFramed) {
+      let runningCrc = 0;
+      for (let i = 0; i < this.currentFile.chunks.length; i++) {
+        const ch = this.currentFile.chunks[i];
+        if (ch) {
+          runningCrc = crc32Update(runningCrc, new Uint8Array(ch));
+        }
+      }
+      calculatedCrc = formatChecksum(runningCrc);
+    } else {
+      calculatedCrc = formatChecksum(this.currentFile.runningCrc);
+    }
+
     const expectedCrc = endMsg.crc32 ? formatChecksum(endMsg.crc32) : null;
     let checksumVerified = false;
 
@@ -141,7 +181,7 @@ export class FileReceiver {
           console.error('[FileReceiver] Error closing disk stream:', err);
         }
       } else {
-        // Blob reconstruction
+        // Blob reconstruction in exact chunk index sequence
         blob = new Blob(this.currentFile.chunks, { type: this.currentFile.mimeType });
         downloadUrl = URL.createObjectURL(blob);
 

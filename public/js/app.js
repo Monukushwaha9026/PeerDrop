@@ -5,6 +5,7 @@ import { UIManager } from './ui.js';
 import { FileSender } from './fileSender.js';
 import { FileReceiver } from './fileReceiver.js';
 import { NetworkDetector } from './networkDetector.js';
+import { Starfield } from './starfield.js';
 import { formatBytes } from './utils.js';
 
 class App {
@@ -26,6 +27,7 @@ class App {
 
   async init() {
     this.ui.initTheme();
+    this.starfield = new Starfield('starfield-canvas');
     await this.webrtc.loadConfig();
 
     this.bindDOMEvents();
@@ -295,13 +297,7 @@ class App {
       }
     });
 
-    // Quick Snippet Chips
-    document.querySelectorAll('.quick-chip').forEach(chip => {
-      chip.addEventListener('click', () => {
-        const text = chip.getAttribute('data-text');
-        if (text) sendTextMessage(text);
-      });
-    });
+
 
     // Clear Chat Button sync
     document.getElementById('btn-clear-chat')?.addEventListener('click', () => {
@@ -377,13 +373,14 @@ class App {
         return;
       }
 
-      if (!this.webrtc.dataChannel || this.webrtc.dataChannel.readyState !== 'open') {
+      const openChannels = this.webrtc.getDataChannels();
+      if (openChannels.length === 0) {
         this.ui.showToast('Data channel not open. Wait for connection.');
         return;
       }
 
       try {
-        await this.fileSender.sendFile(this.stagedFile, this.webrtc.dataChannel);
+        await this.fileSender.sendFile(this.stagedFile, openChannels);
       } catch (err) {
         console.error('[App] Error during file transmission:', err);
         this.ui.showToast(`Transfer error: ${err.message}`);
@@ -570,6 +567,26 @@ class App {
   }
 
   bindSignalingEvents() {
+    this.signaling.on('transfer-recipe', async (recipe) => {
+      console.log(`[App] Server assigned Transfer Recipe: [${recipe.policy}] (${recipe.engineModule})`);
+      this.currentRecipe = recipe;
+
+      if (this.ui && recipe.label) {
+        this.ui.updateNetworkBadge({
+          label: recipe.label,
+          badgeClass: recipe.badgeClass,
+          icon: recipe.icon
+        });
+      }
+
+      if (this.fileSender && typeof this.fileSender.applyRecipe === 'function') {
+        this.fileSender.applyRecipe(recipe);
+      }
+      if (this.fileReceiver && typeof this.fileReceiver.applyRecipe === 'function') {
+        this.fileReceiver.applyRecipe(recipe);
+      }
+    });
+
     this.signaling.on('connected', () => {
       this.ui.setGlobalStatus('idle', 'Signaling Connected');
     });
@@ -739,11 +756,15 @@ class App {
 
     this.webrtc.on('datachannel-open', async () => {
       this.clearConnectingTimeout();
-      console.log('[App] RTCDataChannel is open and ready for data transfer!');
+      const openChannels = this.webrtc.getDataChannels();
+      console.log(`[App] ${openChannels.length}x parallel RTCDataChannels open and ready for striped transfer!`);
       this.saveSession('connected');
       this.ui.showView('connected');
       this.ui.setGlobalStatus('connected', 'Connected');
-      this.ui.showToast('Direct peer-to-peer connection established!');
+      this.ui.showToast(openChannels.length > 1
+        ? `⚡ High-Speed Direct P2P Connected (${openChannels.length}x Multi-Channel)`
+        : 'Direct peer-to-peer connection established!'
+      );
       this.ui.showFileDropZone();
 
       if (this.webrtc.peerConnection) {
@@ -818,14 +839,6 @@ class App {
               break;
             case 'chat-clear':
               this.ui.clearChatMessages();
-              break;
-            case 'test-text':
-              this.ui.renderChatMessage({
-                id: `m_${Date.now()}`,
-                text: msg.payload?.text || msg.text,
-                sender: 'received',
-                timestamp: msg.payload?.timestamp || new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
-              });
               break;
             default:
               console.log('[App] Unhandled P2P message:', msg);

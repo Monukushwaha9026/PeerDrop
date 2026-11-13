@@ -113,8 +113,7 @@ export class UIManager {
     this.btnClearChat = document.getElementById('btn-clear-chat');
     this.typingIndicator = document.getElementById('typing-indicator');
     this.btnScrollBottom = document.getElementById('btn-scroll-bottom');
-    this.quickChips = document.querySelectorAll('.quick-chip');
-
+    
     this.checkBrowserSupport();
     this.setupCodeInputAutoFormat();
     this.setupChatUI();
@@ -460,6 +459,11 @@ export class UIManager {
     group.appendChild(bubble);
     this.testChatLog.appendChild(group);
 
+    // Memory cap: Limit active DOM messages to 60 to prevent unbounded layout cache
+    while (this.testChatLog.children.length > 60) {
+      this.testChatLog.removeChild(this.testChatLog.firstElementChild);
+    }
+
     if (sender === 'received') {
       this.incrementUnreadCount();
     }
@@ -587,23 +591,31 @@ export class UIManager {
 
   updateSenderProgress(bytesSent, totalBytes, percent, speedFormatted, etaFormatted, chunkTier = null, isPaused = false) {
     if (!this.senderProgressCard) return;
-    this.senderPercentText.textContent = `${percent}%`;
-    this.senderProgressBar.style.width = `${percent}%`;
-    this.senderTransferStats.textContent = `${formatBytes(bytesSent)} / ${formatBytes(totalBytes)}`;
-    if (this.senderSpeed && speedFormatted) this.senderSpeed.textContent = speedFormatted;
-    if (this.senderEta && etaFormatted) this.senderEta.textContent = etaFormatted;
-    if (chunkTier && this.senderTierBadge) this.senderTierBadge.textContent = chunkTier;
+    this._pendingSender = { bytesSent, totalBytes, percent, speedFormatted, etaFormatted, chunkTier, isPaused };
+    if (!this._senderRaf) {
+      this._senderRaf = requestAnimationFrame(() => {
+        this._senderRaf = null;
+        const p = this._pendingSender;
+        if (!p) return;
+        this.senderPercentText.textContent = `${p.percent}%`;
+        this.senderProgressBar.style.width = `${p.percent}%`;
+        this.senderTransferStats.textContent = `${formatBytes(p.bytesSent)} / ${formatBytes(p.totalBytes)}`;
+        if (this.senderSpeed && p.speedFormatted) this.senderSpeed.textContent = p.speedFormatted;
+        if (this.senderEta && p.etaFormatted) this.senderEta.textContent = p.etaFormatted;
+        if (p.chunkTier && this.senderTierBadge) this.senderTierBadge.textContent = p.chunkTier;
 
-    if (this.btnPauseSender && this.senderBadge) {
-      if (isPaused) {
-        this.senderBadge.textContent = 'Paused';
-        this.btnPauseSender.textContent = 'Resume';
-        this.btnPauseSender.classList.add('paused');
-      } else {
-        this.senderBadge.textContent = 'Sending';
-        this.btnPauseSender.textContent = 'Pause';
-        this.btnPauseSender.classList.remove('paused');
-      }
+        if (this.btnPauseSender && this.senderBadge) {
+          if (p.isPaused) {
+            this.senderBadge.textContent = 'Paused';
+            this.btnPauseSender.textContent = 'Resume';
+            this.btnPauseSender.classList.add('paused');
+          } else {
+            this.senderBadge.textContent = 'Sending';
+            this.btnPauseSender.textContent = 'Pause';
+            this.btnPauseSender.classList.remove('paused');
+          }
+        }
+      });
     }
   }
 
@@ -662,25 +674,33 @@ export class UIManager {
 
   updateReceiverProgress(bytesReceived, totalBytes, percent, speedFormatted, etaFormatted, isDirectStream = false, isPaused = false) {
     if (!this.receiverProgressCard) return;
-    this.receiverPercentText.textContent = `${percent}%`;
-    this.receiverProgressBar.style.width = `${percent}%`;
-    this.receiverTransferStats.textContent = `${formatBytes(bytesReceived)} / ${formatBytes(totalBytes)}`;
-    if (this.receiverSpeed && speedFormatted) this.receiverSpeed.textContent = speedFormatted;
-    if (this.receiverEta && etaFormatted) this.receiverEta.textContent = etaFormatted;
-    if (this.receiverStreamBadge && isDirectStream) {
-      this.receiverStreamBadge.style.display = 'inline-block';
-    }
+    this._pendingReceiver = { bytesReceived, totalBytes, percent, speedFormatted, etaFormatted, isDirectStream, isPaused };
+    if (!this._receiverRaf) {
+      this._receiverRaf = requestAnimationFrame(() => {
+        this._receiverRaf = null;
+        const p = this._pendingReceiver;
+        if (!p) return;
+        this.receiverPercentText.textContent = `${p.percent}%`;
+        this.receiverProgressBar.style.width = `${p.percent}%`;
+        this.receiverTransferStats.textContent = `${formatBytes(p.bytesReceived)} / ${formatBytes(p.totalBytes)}`;
+        if (this.receiverSpeed && p.speedFormatted) this.receiverSpeed.textContent = p.speedFormatted;
+        if (this.receiverEta && p.etaFormatted) this.receiverEta.textContent = p.etaFormatted;
+        if (this.receiverStreamBadge && p.isDirectStream) {
+          this.receiverStreamBadge.style.display = 'inline-block';
+        }
 
-    if (this.btnPauseReceiver && this.receiverBadge) {
-      if (isPaused) {
-        this.receiverBadge.textContent = 'Paused';
-        this.btnPauseReceiver.textContent = 'Resume';
-        this.btnPauseReceiver.classList.add('paused');
-      } else {
-        this.receiverBadge.textContent = 'Receiving';
-        this.btnPauseReceiver.textContent = 'Pause';
-        this.btnPauseReceiver.classList.remove('paused');
-      }
+        if (this.btnPauseReceiver && this.receiverBadge) {
+          if (p.isPaused) {
+            this.receiverBadge.textContent = 'Paused';
+            this.btnPauseReceiver.textContent = 'Resume';
+            this.btnPauseReceiver.classList.add('paused');
+          } else {
+            this.receiverBadge.textContent = 'Receiving';
+            this.btnPauseReceiver.textContent = 'Pause';
+            this.btnPauseReceiver.classList.remove('paused');
+          }
+        }
+      });
     }
   }
 

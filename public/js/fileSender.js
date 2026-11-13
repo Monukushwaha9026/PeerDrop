@@ -1,5 +1,5 @@
-// public/js/fileSender.js - Speed-Driven Adaptive Chunking, Non-Blocking Backpressure & Bulletproof Pause/Resume
-import { SpeedTracker, crc32Update, formatChecksum, computeSha256, formatChunkTier } from './utils.js';
+// public/js/fileSender.js - Speed-Driven Multi-DataChannel Striping & Dynamic Backpressure
+import { SpeedTracker, crc32Update, formatChecksum, computeSha256, formatChunkTier, frameChunk } from './utils.js';
 import { NETWORK_PROFILES } from './networkDetector.js';
 
 export class FileSender {
@@ -11,11 +11,21 @@ export class FileSender {
     this.chunkSize = initialChunkSize;
     this.currentTransfer = null;
     this.speedTracker = new SpeedTracker();
+    this.dataChannels = [];
     this.dataChannel = null;
     this.listeners = new Map();
     this.isPaused = false;
     this.pausePromise = null;
     this.pauseResolver = null;
+  }
+
+  applyRecipe(recipe) {
+    if (!recipe) return;
+    this.currentRecipe = recipe;
+    this.minChunkSize = recipe.minChunkSize || this.minChunkSize;
+    this.maxChunkSize = recipe.maxChunkSize || this.maxChunkSize;
+    this.chunkSize = recipe.initialChunkSize || this.chunkSize;
+    console.log(`[FileSender] Applied server recipe: ${recipe.policy} (Chunk: ${Math.round(this.chunkSize / 1024)}KB, Channels: ${recipe.channelCount})`);
   }
 
   applyProfile(profile) {
@@ -54,18 +64,27 @@ export class FileSender {
     }
   }
 
-  async sendFile(file, dataChannel) {
+  async sendFile(file, dataChannelOrPool) {
     if (!file) throw new Error('No file provided');
-    if (!dataChannel || dataChannel.readyState !== 'open') {
-      throw new Error('RTCDataChannel is not open');
+
+    let channels = Array.isArray(dataChannelOrPool)
+      ? dataChannelOrPool.filter(c => c && c.readyState === 'open')
+      : (dataChannelOrPool && dataChannelOrPool.readyState === 'open' ? [dataChannelOrPool] : []);
+
+    if (channels.length === 0) {
+      throw new Error('No open RTCDataChannels available');
     }
 
-    this.dataChannel = dataChannel;
+    if (this.currentRecipe?.channelCount && channels.length > this.currentRecipe.channelCount) {
+      channels = channels.slice(0, this.currentRecipe.channelCount);
+    }
+    this.dataChannels = channels;
+    this.dataChannel = channels[0];
     this.speedTracker.reset();
     this.isPaused = false;
     this.pausePromise = null;
     this.pauseResolver = null;
-    this.chunkSize = this.minChunkSize; // Start at 64 KB safe baseline
+    this.chunkSize = this.minChunkSize;
 
     const fileId = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
     this.currentTransfer = {
@@ -76,7 +95,7 @@ export class FileSender {
       startTime: Date.now()
     };
 
-    console.log(`[FileSender] Starting speed-adaptive transfer: ${file.name} (${file.size} bytes)`);
+    console.log(`[FileSender] Starting multi-channel transfer: ${file.name} (${file.size} bytes) across ${channels.length} data channel(s)`);
 
     // 1. Send File Metadata (Control Message)
     const metadata = {
@@ -85,16 +104,18 @@ export class FileSender {
       name: file.name,
       size: file.size,
       mimeType: file.type || 'application/octet-stream',
-      supportsChecksum: true
+      supportsChecksum: true,
+      multiChannel: channels.length > 1,
+      channelCount: channels.length
     };
-    dataChannel.send(JSON.stringify(metadata));
+    this.dataChannel.send(JSON.stringify(metadata));
     this.emit('start', metadata);
 
-    // 2. Stream File Chunks with Dynamic Backpressure & Continuous Speed Adaptation
+    // 2. Stream File Chunks with Opportunistic Multi-Channel Load Balancing
     let offset = this.currentTransfer.offset;
     const totalBytes = file.size;
     let runningCrc = 0;
-    let chunkCount = 0;
+    let chunkIndex = 0;
     const profile = this.currentProfile || NETWORK_PROFILES.WIFI_BROADBAND;
 
     const getWatermarks = (size) => {
@@ -105,27 +126,57 @@ export class FileSender {
     };
 
     let { high: bufferHigh, low: bufferLow } = getWatermarks(this.chunkSize);
-    dataChannel.bufferedAmountLowThreshold = bufferLow;
+    for (const ch of channels) {
+      ch.bufferedAmountLowThreshold = bufferLow;
+    }
 
-    const waitForBufferDrain = () => {
-      const waitStart = performance.now();
-      return new Promise((resolve) => {
-        if (dataChannel.bufferedAmount <= bufferLow) {
-          resolve(performance.now() - waitStart);
-        } else {
-          const onLow = () => {
-            dataChannel.removeEventListener('bufferedamountlow', onLow);
-            resolve(performance.now() - waitStart);
-          };
-          dataChannel.addEventListener('bufferedamountlow', onLow);
+    const HEADER_SIZE = 16;
+    const getSliceSize = () => Math.max(1024, this.chunkSize - HEADER_SIZE);
+
+    const selectChannel = async () => {
+      // Opportunistic check: any channel below bufferLow is ready immediately
+      for (let i = 0; i < channels.length; i++) {
+        if (channels[i].bufferedAmount <= bufferLow) {
+          return channels[i];
         }
-      });
+      }
+
+      // Check for lowest buffered amount
+      let minBuffered = Infinity;
+      let minChannel = channels[0];
+      for (let i = 0; i < channels.length; i++) {
+        if (channels[i].bufferedAmount < minBuffered) {
+          minBuffered = channels[i].bufferedAmount;
+          minChannel = channels[i];
+        }
+      }
+
+      if (minBuffered <= bufferHigh) {
+        return minChannel;
+      }
+
+      // All channels exceed high watermark: wait for ANY channel to drain
+      await Promise.race(channels.map(ch => {
+        if (ch.bufferedAmount <= bufferLow) return Promise.resolve();
+        return new Promise(resolve => {
+          const onLow = () => {
+            ch.removeEventListener('bufferedamountlow', onLow);
+            resolve();
+          };
+          ch.addEventListener('bufferedamountlow', onLow);
+        });
+      }));
+
+      for (let i = 0; i < channels.length; i++) {
+        if (channels[i].bufferedAmount <= bufferLow) {
+          return channels[i];
+        }
+      }
+      return minChannel;
     };
 
     let lastYieldTime = performance.now();
-
-    // Pipelined Disk Slicing: Pre-fetch first chunk asynchronously
-    let nextChunkPromise = file.slice(offset, offset + this.chunkSize).arrayBuffer();
+    let nextChunkPromise = file.slice(offset, offset + getSliceSize()).arrayBuffer();
 
     while (offset < totalBytes) {
       if (this.currentTransfer.cancelled) {
@@ -134,13 +185,13 @@ export class FileSender {
         return;
       }
 
-      // Handle seeking (e.g. resume from offset)
+      // Handle seeking (resume)
       if (this.currentTransfer.offset !== offset) {
         offset = this.currentTransfer.offset;
-        nextChunkPromise = file.slice(offset, offset + this.chunkSize).arrayBuffer();
+        nextChunkPromise = file.slice(offset, offset + getSliceSize()).arrayBuffer();
       }
 
-      // Check if paused - immediately await pausePromise
+      // Handle pause
       if (this.isPaused) {
         if (!this.pausePromise) {
           this.pausePromise = new Promise((resolve) => {
@@ -152,13 +203,7 @@ export class FileSender {
         if (this.currentTransfer.cancelled) return;
       }
 
-      // Dynamic Backpressure Control
-      if (dataChannel.bufferedAmount > bufferHigh) {
-        await waitForBufferDrain();
-        lastYieldTime = performance.now(); // Awaiting event loop already yielded
-      }
-
-      // Continuous On-Time Speed-Driven Chunk Adaptation (bounded by active profile ceiling)
+      // Continuous Speed Adaptation
       const currentSpeed = this.speedTracker.smoothedSpeed;
       if (offset >= 64 * 1024) {
         if (currentSpeed >= 3.5 * 1024 * 1024 && this.maxChunkSize >= 256 * 1024) {
@@ -167,7 +212,7 @@ export class FileSender {
             const updated = getWatermarks(this.chunkSize);
             bufferHigh = updated.high;
             bufferLow = updated.low;
-            dataChannel.bufferedAmountLowThreshold = bufferLow;
+            channels.forEach(ch => ch.bufferedAmountLowThreshold = bufferLow);
           }
         } else if (currentSpeed >= 1.2 * 1024 * 1024 && this.maxChunkSize >= 128 * 1024) {
           if (this.chunkSize !== this.midChunkSize && this.chunkSize !== this.maxChunkSize) {
@@ -175,25 +220,32 @@ export class FileSender {
             const updated = getWatermarks(this.chunkSize);
             bufferHigh = updated.high;
             bufferLow = updated.low;
-            dataChannel.bufferedAmountLowThreshold = bufferLow;
+            channels.forEach(ch => ch.bufferedAmountLowThreshold = bufferLow);
           }
         }
       }
 
       const arrayBuffer = await nextChunkPromise;
+      const chunkOffset = offset;
+      const currentIdx = chunkIndex++;
 
-      // Immediately initiate background disk read for NEXT chunk in parallel with send
+      // Pre-fetch next chunk asynchronously
       const nextOffset = offset + arrayBuffer.byteLength;
       if (nextOffset < totalBytes) {
-        nextChunkPromise = file.slice(nextOffset, nextOffset + this.chunkSize).arrayBuffer();
+        nextChunkPromise = file.slice(nextOffset, nextOffset + getSliceSize()).arrayBuffer();
       }
 
+      // Sequential CRC-32 update on sender
       const uint8 = new Uint8Array(arrayBuffer);
-      // Incremental streaming CRC-32 update
       runningCrc = crc32Update(runningCrc, uint8);
 
+      // Frame chunk with 16-byte PDCK header for index & offset
+      const framedBuffer = frameChunk(currentIdx, chunkOffset, arrayBuffer);
+
+      // Select fastest available channel & dispatch
+      const targetChannel = await selectChannel();
       try {
-        dataChannel.send(arrayBuffer);
+        targetChannel.send(framedBuffer);
       } catch (err) {
         console.error('[FileSender] Error sending chunk:', err);
         this.emit('error', err);
@@ -202,7 +254,6 @@ export class FileSender {
 
       offset += arrayBuffer.byteLength;
       this.currentTransfer.offset = offset;
-      chunkCount++;
 
       const percent = totalBytes > 0 ? Math.min(100, Math.round((offset / totalBytes) * 100)) : 100;
       const stats = this.speedTracker.update(offset, totalBytes);
@@ -217,10 +268,11 @@ export class FileSender {
         etaFormatted: stats.etaFormatted,
         chunkSize: this.chunkSize,
         chunkTier,
+        channelCount: channels.length,
         isPaused: this.isPaused
       });
 
-      // 60 FPS Event Loop Yielding: only yield if 16ms have elapsed without a yield
+      // 60 FPS Event Loop Yielding
       const now = performance.now();
       if (now - lastYieldTime > 16) {
         lastYieldTime = now;
@@ -228,7 +280,22 @@ export class FileSender {
       }
     }
 
-    // 3. Compute Cryptographic Checksums (CRC-32 always bit-for-bit, SHA-256 for files <= 10MB)
+    // 3. Wait for all channels to drain to 0
+    await Promise.all(channels.map(ch => {
+      if (ch.bufferedAmount === 0) return Promise.resolve();
+      return new Promise(resolve => {
+        const checkDrain = () => {
+          if (ch.bufferedAmount === 0) {
+            resolve();
+          } else {
+            setTimeout(checkDrain, 15);
+          }
+        };
+        checkDrain();
+      });
+    }));
+
+    // 4. Compute Cryptographic Checksums
     const crc32Hex = formatChecksum(runningCrc);
     let sha256Hex = null;
     if (file.size <= 10 * 1024 * 1024) {
@@ -240,15 +307,15 @@ export class FileSender {
       }
     }
 
-    // 4. Send Completion Message with Checksums
+    // 5. Send Completion Message with Checksums over control channel
     const endMsg = {
       type: 'file-end',
       id: fileId,
       crc32: crc32Hex,
       sha256: sha256Hex
     };
-    dataChannel.send(JSON.stringify(endMsg));
-    console.log(`[FileSender] Completed transfer for ${file.name} (CRC32: ${crc32Hex})`);
+    this.dataChannel.send(JSON.stringify(endMsg));
+    console.log(`[FileSender] Completed transfer for ${file.name} (CRC32: ${crc32Hex}) across ${channels.length} channel(s)`);
 
     this.emit('complete', {
       id: fileId,
@@ -256,10 +323,9 @@ export class FileSender {
       file,
       totalBytes,
       crc32: crc32Hex,
-      sha256: sha256Hex
+      sha256: sha256Hex,
+      channelCount: channels.length
     });
-
-    this.currentTransfer = null;
   }
 
   pause() {

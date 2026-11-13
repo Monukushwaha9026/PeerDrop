@@ -1,5 +1,6 @@
 // server/signaling.js - WebRTC Signaling Protocol Handler
 import { roomManager } from './rooms.js';
+import { policyEngine } from './policyEngine.js';
 
 export function setupSignaling(wss) {
   // Callback when a disconnected peer fails to reconnect within the 15s grace period
@@ -10,6 +11,8 @@ export function setupSignaling(wss) {
 
   wss.on('connection', (ws, req) => {
     const ip = req.headers['x-forwarded-for'] || req.socket.remoteAddress;
+    ws.clientIP = ip;
+    ws.telemetry = {};
     console.log(`[Signaling] Peer connected from ${ip}`);
 
     // Heartbeat check
@@ -36,6 +39,7 @@ export function setupSignaling(wss) {
           break;
 
         case 'create-room': {
+          ws.telemetry = payload?.telemetry || ws.telemetry || {};
           setTimeout(() => {
             const { code, peerId } = roomManager.createRoom(ws, payload?.peerId);
             safeSend(ws, { type: 'room-created', code, peerId });
@@ -58,9 +62,19 @@ export function setupSignaling(wss) {
           // Acknowledge joining peer
           safeSend(ws, { type: 'room-joined', code: result.code, role: result.role, peerId: result.peerId });
 
+          ws.telemetry = payload?.telemetry || ws.telemetry || {};
+
           // Notify existing peer that a partner joined
           if (result.otherPeer) {
             safeSend(result.otherPeer, { type: 'peer-joined' });
+
+            // Evaluate server policy for both peers and issue customized Transfer Recipes
+            const recipeHost = policyEngine.evaluate(result.otherPeer, ws);
+            const recipeGuest = policyEngine.evaluate(ws, result.otherPeer);
+
+            console.log(`[PolicyEngine] Room ${result.code} matched: ${recipeHost.policy} (Host: ${recipeHost.engineModule}, Guest: ${recipeGuest.engineModule})`);
+            safeSend(result.otherPeer, { type: 'transfer-recipe', recipe: recipeHost });
+            safeSend(ws, { type: 'transfer-recipe', recipe: recipeGuest });
           }
           break;
         }
@@ -87,10 +101,17 @@ export function setupSignaling(wss) {
             hasPartner: Boolean(result.otherPeer)
           });
 
+          ws.telemetry = payload?.telemetry || ws.telemetry || {};
+
           // Inform other peer that partner reconnected
           if (result.otherPeer) {
             console.log(`[Signaling] Informing partner in ${result.code} that ${result.role} reconnected`);
             safeSend(result.otherPeer, { type: 'peer-reconnected', role: result.role });
+
+            const recipeCurrent = policyEngine.evaluate(ws, result.otherPeer);
+            const recipePartner = policyEngine.evaluate(result.otherPeer, ws);
+            safeSend(ws, { type: 'transfer-recipe', recipe: recipeCurrent });
+            safeSend(result.otherPeer, { type: 'transfer-recipe', recipe: recipePartner });
           }
           break;
         }
@@ -125,6 +146,18 @@ export function setupSignaling(wss) {
           break;
         }
 
+        
+        case 'telemetry-report': {
+          ws.telemetry = { ...(ws.telemetry || {}), ...(payload?.telemetry || {}) };
+          const otherPeer = roomManager.getOtherPeer(ws);
+          if (otherPeer) {
+            const recipeCurrent = policyEngine.evaluate(ws, otherPeer);
+            const recipePartner = policyEngine.evaluate(otherPeer, ws);
+            safeSend(ws, { type: 'transfer-recipe', recipe: recipeCurrent });
+            safeSend(otherPeer, { type: 'transfer-recipe', recipe: recipePartner });
+          }
+          break;
+        }
         case 'leave-room': {
           handlePeerLeave(ws, true);
           safeSend(ws, { type: 'left-room' });

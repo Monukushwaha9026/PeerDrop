@@ -1,10 +1,13 @@
-// public/js/webrtc.js - WebRTC RTCPeerConnection and RTCDataChannel Manager
+// public/js/webrtc.js - Multi-DataChannel High-Speed WebRTC Manager
 
 export class WebRTCManager {
-  constructor(signalingClient) {
+  constructor(signalingClient, numChannels = 4) {
     this.signaling = signalingClient;
     this.peerConnection = null;
     this.dataChannel = null;
+    this.dataChannels = [];
+    this.numChannels = numChannels;
+    this.hasEmittedOpen = false;
     this.iceServers = [{ urls: 'stun:stun.l.google.com:19302' }];
     this.iceCandidateQueue = [];
     this.listeners = new Map();
@@ -30,11 +33,11 @@ export class WebRTCManager {
     }
   }
 
-  emit(event, data) {
+  emit(event, data, extra) {
     if (this.listeners.has(event)) {
       for (const callback of this.listeners.get(event)) {
         try {
-          callback(data);
+          callback(data, extra);
         } catch (err) {
           console.error(`[WebRTCManager] Error in listener for ${event}:`, err);
         }
@@ -58,13 +61,11 @@ export class WebRTCManager {
   }
 
   setupSignalingListeners() {
-    // When a peer joins our room, we (initiator) initiate the WebRTC offer
     this.signaling.on('peer-joined', async () => {
       console.log('[WebRTC] Peer joined room. Initiating WebRTC connection...');
       await this.initiateConnection();
     });
 
-    // When a peer reconnects to an active room
     this.signaling.on('peer-reconnected', async () => {
       console.log('[WebRTC] Peer reconnected. Initiating WebRTC connection if host...');
       if (this.isInitiator) {
@@ -72,31 +73,26 @@ export class WebRTCManager {
       }
     });
 
-    // When a peer temporarily disconnects (e.g. refreshing)
     this.signaling.on('peer-reconnecting', () => {
       console.log('[WebRTC] Peer is reconnecting. Closing current RTCPeerConnection...');
       this.close();
       this.emit('peer-reconnecting');
     });
 
-    // When we receive an SDP offer from peer
     this.signaling.on('offer', async ({ sdp }) => {
       console.log('[WebRTC] Received SDP offer from peer');
       await this.handleOffer(sdp);
     });
 
-    // When we receive an SDP answer from peer
     this.signaling.on('answer', async ({ sdp }) => {
       console.log('[WebRTC] Received SDP answer from peer');
       await this.handleAnswer(sdp);
     });
 
-    // When we receive an ICE candidate
     this.signaling.on('ice-candidate', async ({ candidate }) => {
       await this.handleIceCandidate(candidate);
     });
 
-    // When peer disconnects permanently from room
     this.signaling.on('peer-left', () => {
       console.log('[WebRTC] Peer left room');
       this.emit('peer-left');
@@ -105,12 +101,14 @@ export class WebRTCManager {
   }
 
   createPeerConnection() {
-    this.close(); // Clean up any existing connection
+    this.close();
 
     console.log('[WebRTC] Creating RTCPeerConnection with ICE servers:', this.iceServers);
     this.peerConnection = new RTCPeerConnection({
       iceServers: this.iceServers
     });
+    this.dataChannels = [];
+    this.hasEmittedOpen = false;
 
     this.peerConnection.onicecandidate = (event) => {
       if (event.candidate) {
@@ -133,25 +131,36 @@ export class WebRTCManager {
       this.emit('iceconnectionstatechange', state);
     };
 
-    // Receiver listener for RTCDataChannel created by the initiator
+    // Receiver listener for RTCDataChannels created by the initiator
     this.peerConnection.ondatachannel = (event) => {
-      console.log('[WebRTC] Received remote RTCDataChannel:', event.channel.label);
-      this.setupDataChannel(event.channel);
+      const label = event.channel.label;
+      console.log('[WebRTC] Received remote RTCDataChannel:', label);
+      const match = label.match(/file-transfer-(\d+)/);
+      const idx = match ? parseInt(match[1], 10) : this.dataChannels.length;
+      this.dataChannels[idx] = event.channel;
+      if (!this.dataChannel || idx === 0) {
+        this.dataChannel = event.channel;
+      }
+      this.setupDataChannel(event.channel, idx);
     };
 
     return this.peerConnection;
   }
 
-  // Initiator starts offer
+  // Initiator starts offer with multi-data-channel pool
   async initiateConnection() {
     this.createPeerConnection();
 
-    // Create DataChannel
-    console.log('[WebRTC] Creating local RTCDataChannel: file-transfer');
-    const channel = this.peerConnection.createDataChannel('file-transfer', {
-      ordered: true
-    });
-    this.setupDataChannel(channel);
+    console.log(`[WebRTC] Creating ${this.numChannels} parallel RTCDataChannels for high-speed striping`);
+    this.dataChannels = [];
+    for (let i = 0; i < this.numChannels; i++) {
+      const channel = this.peerConnection.createDataChannel(`file-transfer-${i}`, {
+        ordered: true
+      });
+      this.dataChannels[i] = channel;
+      this.setupDataChannel(channel, i);
+    }
+    this.dataChannel = this.dataChannels[0];
 
     try {
       const offer = await this.peerConnection.createOffer();
@@ -163,7 +172,6 @@ export class WebRTCManager {
     }
   }
 
-  // Receiver handles offer and creates answer
   async handleOffer(sdp) {
     this.createPeerConnection();
 
@@ -180,7 +188,6 @@ export class WebRTCManager {
     }
   }
 
-  // Initiator handles answer
   async handleAnswer(sdp) {
     if (!this.peerConnection) return;
 
@@ -193,7 +200,6 @@ export class WebRTCManager {
     }
   }
 
-  // Handle incoming ICE candidate with queuing for timing safety
   async handleIceCandidate(candidate) {
     if (!candidate) return;
 
@@ -219,46 +225,69 @@ export class WebRTCManager {
     }
   }
 
-  setupDataChannel(channel) {
-    this.dataChannel = channel;
-    this.dataChannel.binaryType = 'arraybuffer';
+  setupDataChannel(channel, index = 0) {
+    channel.binaryType = 'arraybuffer';
 
-    this.dataChannel.onopen = () => {
-      console.log('[WebRTC] RTCDataChannel is OPEN');
-      this.emit('datachannel-open', this.dataChannel);
+    channel.onopen = () => {
+      console.log(`[WebRTC] RTCDataChannel [${channel.label}] is OPEN`);
+      if (index === 0 || !this.hasEmittedOpen) {
+        this.hasEmittedOpen = true;
+        this.emit('datachannel-open', this.dataChannel);
+      }
+      this.emit('datachannel-pool-change', this.getDataChannels());
     };
 
-    this.dataChannel.onclose = () => {
-      console.log('[WebRTC] RTCDataChannel is CLOSED');
-      this.emit('datachannel-close');
+    channel.onclose = () => {
+      console.log(`[WebRTC] RTCDataChannel [${channel.label}] is CLOSED`);
+      const openChannels = this.getDataChannels();
+      if (openChannels.length === 0) {
+        this.hasEmittedOpen = false;
+        this.emit('datachannel-close');
+      }
+      this.emit('datachannel-pool-change', openChannels);
     };
 
-    this.dataChannel.onerror = (err) => {
-      console.error('[WebRTC] RTCDataChannel error:', err);
+    channel.onerror = (err) => {
+      console.error(`[WebRTC] RTCDataChannel [${channel.label}] error:`, err);
       this.emit('datachannel-error', err);
     };
 
-    this.dataChannel.onmessage = (event) => {
-      this.emit('message', event.data);
+    channel.onmessage = (event) => {
+      this.emit('message', event.data, channel);
     };
   }
 
+  getDataChannels() {
+    return (this.dataChannels || []).filter(c => c && c.readyState === 'open');
+  }
+
   send(data) {
-    if (!this.dataChannel || this.dataChannel.readyState !== 'open') {
+    const channel = (this.dataChannel && this.dataChannel.readyState === 'open')
+      ? this.dataChannel
+      : this.getDataChannels()[0];
+
+    if (!channel || channel.readyState !== 'open') {
       console.warn('[WebRTC] Cannot send: DataChannel is not open');
       return false;
     }
-    this.dataChannel.send(data);
+    channel.send(data);
     return true;
   }
 
   close() {
-    if (this.dataChannel) {
-      try {
-        this.dataChannel.close();
-      } catch (_) {}
-      this.dataChannel = null;
+    if (this.dataChannels && this.dataChannels.length > 0) {
+      for (const ch of this.dataChannels) {
+        if (ch) {
+          try {
+            ch.close();
+          } catch (_) {}
+        }
+      }
     }
+    this.dataChannels = [];
+    this.dataChannel = null;
+    this.hasEmittedOpen = false;
+
     if (this.peerConnection) {
       try {
         this.peerConnection.close();
