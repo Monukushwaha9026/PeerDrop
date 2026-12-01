@@ -6,9 +6,7 @@
   "type": "module",
   "scripts": {
     "start": "node server/server.js",
-    "dev": "node --watch server/server.js",
-    "test": "node test/test-file-transfer-e2e.mjs",
-    "test:speed": "node test/test-speed-streaming-e2e.mjs"
+    "dev": "node --watch server/server.js"
   },
   "keywords": [
     "webrtc",
@@ -23,8 +21,5 @@
     "express": "^4.21.2",
     "qrcode": "^1.5.4",
     "ws": "^8.18.0"
-  },
-  "devDependencies": {
-    "puppeteer-core": "^25.11.0"
   }
 }
