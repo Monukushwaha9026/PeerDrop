@@ -1039,6 +1039,97 @@ body::before {
   color: var(--text-tertiary);
 }
 
+.transfer-counts {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  margin-top: 3px;
+  color: var(--text-tertiary);
+  font-size: 0.72rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.transfer-counts strong {
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+}
+
+.received-files-panel {
+  margin-top: 16px;
+  padding: 14px 16px;
+  background: var(--glass-bg);
+  border: 1px solid var(--glass-border);
+  border-radius: 16px;
+  box-shadow: var(--glass-shadow-card), var(--glass-specular);
+}
+
+.received-files-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 8px;
+}
+
+.received-files-header h3 {
+  color: var(--text-primary);
+  font-size: 0.88rem;
+  font-weight: 650;
+}
+
+.received-files-header > span {
+  min-width: 24px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: var(--accent-blue-soft);
+  color: var(--accent-blue);
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  text-align: center;
+}
+
+.received-files-empty,
+.received-file-size {
+  color: var(--text-tertiary);
+  font-size: 0.76rem;
+}
+
+.received-files-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.received-file-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 12px;
+  background: var(--glass-bg-elevated);
+  border: 1px solid var(--glass-border-subtle);
+  border-radius: 12px;
+}
+
+.received-file-details {
+  min-width: 0;
+}
+
+.received-file-name {
+  overflow: hidden;
+  color: var(--text-primary);
+  font-size: 0.84rem;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.received-file-actions {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 6px;
+}
+
 /* ==========================================================================
    FILE DROP AREA � PRIMARY VISUAL FOCUS
    ========================================================================== */
@@ -1117,6 +1208,16 @@ body::before {
   font-size: 0.82rem;
   color: var(--text-secondary);
   margin-bottom: 16px;
+}
+
+.file-action-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.file-action-row #btn-send-file {
+  flex: 1 0 100%;
 }
 
 .btn-browse {
@@ -1367,6 +1468,12 @@ body::before {
   font-size: 0.76rem;
   color: var(--text-tertiary);
   margin-bottom: 8px;
+}
+
+.completed-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
 }
 
 /* Transfer Badge Group & Adaptive Turbo Tiers */
@@ -2187,7 +2294,9 @@ body::before {
 
 [data-theme="dark"] .file-selected-card,
 [data-theme="dark"] .transfer-progress-card,
-[data-theme="dark"] .file-completed-card {
+[data-theme="dark"] .file-completed-card,
+[data-theme="dark"] .received-files-panel,
+[data-theme="dark"] .received-file-item {
   background: rgba(20, 28, 48, 0.65);
   border-color: rgba(255, 255, 255, 0.08);
 }

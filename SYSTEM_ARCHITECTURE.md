@@ -306,11 +306,13 @@ PORT=3000
 # Custom primary STUN server (fallback: Google & Cloudflare STUN pool)
 STUN_SERVER=stun:stun.l.google.com:19302
 
-# Optional TURN server credentials for symmetric NAT/firewall traversal
-TURN_SERVER=turn:your-turn-server.com:3478
+# Optional TURN relay URLs (comma-separated; prefer TURN/TLS on port 443)
+TURN_SERVER=turn:your-turn-server.com:3478?transport=udp,turns:your-turn-server.com:443?transport=tcp
 TURN_USERNAME=your-username
 TURN_PASSWORD=your-credential
 ```
+
+When direct ICE negotiation fails and TURN is configured, the initiating peer signals one retry and both peers use relay-only ICE candidates. TURN credentials are delivered to clients as part of ICE configuration; use short-lived credentials from your TURN provider where possible.
 
 ---
 
