@@ -1,9 +1,9 @@
 // public/js/app.js - Application Orchestrator for PeerDrop with Session Recovery
-import { SignalingClient } from './signaling.js';
-import { WebRTCManager } from './webrtc.js';
-import { UIManager } from './ui.js';
-import { FileSender } from './fileSender.js';
-import { FileReceiver } from './fileReceiver.js';
+import { SignalingClient } from './signaling.js?v=2.8';
+import { WebRTCManager } from './webrtc.js?v=2.8';
+import { UIManager } from './ui.js?v=2.7';
+import { FileSender } from './fileSender.js?v=2.7';
+import { FileReceiver } from './fileReceiver.js?v=2.7';
 import { NetworkDetector } from './networkDetector.js';
 import { Starfield } from './starfield.js';
 import { formatBytes } from './utils.js';
@@ -19,8 +19,14 @@ class App {
 
     this.currentRoomCode = null;
     this.isInitiator = false;
-    this.stagedFile = null;
+    this.stagedFiles = [];
+    this.isSendingFiles = false;
+    this.cancelFileQueue = false;
     this.connectingTimer = null;
+    this.relayFailureTimer = null;
+    this.transferCounts = this.loadTransferCounts();
+    this.receivedFileInfo = null;
+    this.receivedFiles = [];
 
     this.init();
   }
@@ -36,8 +42,55 @@ class App {
     this.bindWebRTCEvents();
     this.bindNetworkEvents();
     this.bindLifecycleEvents();
+    this.renderTransferCounts();
+    this.ui.renderReceivedFiles(this.receivedFiles);
 
     await this.checkSessionOrDeepLink();
+  }
+
+  loadTransferCounts() {
+    try {
+      const saved = JSON.parse(localStorage.getItem('peerdrop-transfer-counts') || '{}');
+      return {
+        sent: Number.isSafeInteger(saved.sent) && saved.sent >= 0 ? saved.sent : 0,
+        received: Number.isSafeInteger(saved.received) && saved.received >= 0 ? saved.received : 0
+      };
+    } catch (err) {
+      console.warn('[App] Unable to load transfer counts:', err);
+      return { sent: 0, received: 0 };
+    }
+  }
+
+  recordCompletedTransfer(direction) {
+    this.transferCounts[direction] += 1;
+    this.renderTransferCounts();
+    try {
+      localStorage.setItem('peerdrop-transfer-counts', JSON.stringify(this.transferCounts));
+    } catch (err) {
+      console.warn('[App] Unable to save transfer counts:', err);
+      this.ui.showToast('Transfer completed, but its count could not be saved in this browser.');
+    }
+  }
+
+  renderTransferCounts() {
+    const sentCount = document.getElementById('sent-file-count');
+    const receivedCount = document.getElementById('received-file-count');
+    if (sentCount) sentCount.textContent = String(this.transferCounts.sent);
+    if (receivedCount) receivedCount.textContent = String(this.transferCounts.received);
+    if (typeof this.ui.updateTransferCounts === 'function') {
+      this.ui.updateTransferCounts(this.transferCounts);
+    }
+  }
+
+  removeReceivedFile(id) {
+    const index = this.receivedFiles.findIndex(fileInfo => fileInfo.id === id);
+    if (index === -1) return null;
+
+    const [fileInfo] = this.receivedFiles.splice(index, 1);
+    if (fileInfo.downloadUrl) URL.revokeObjectURL(fileInfo.downloadUrl);
+    if (this.receivedFileInfo?.id === id) this.receivedFileInfo = null;
+    this.ui.renderReceivedFiles(this.receivedFiles);
+    return fileInfo;
   }
 
   saveSession(state = 'waiting') {
@@ -308,7 +361,11 @@ class App {
   bindFileEvents() {
     const dropZone = this.ui.fileDropZone;
     const fileInput = this.ui.fileInput;
+    const folderInput = this.ui.folderInput;
     const browseBtn = this.ui.btnBrowseFile;
+    const browseFolderBtn = this.ui.btnBrowseFolder;
+    const addFilesBtn = this.ui.btnAddFiles;
+    const addFolderBtn = this.ui.btnAddFolder;
     const removeBtn = this.ui.btnRemoveSelectedFile;
     const sendBtn = this.ui.btnSendFile;
     const doneBtn = this.ui.btnReceiveAnother;
@@ -321,16 +378,40 @@ class App {
       fileInput?.click();
     });
 
+    browseFolderBtn?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      folderInput?.click();
+    });
+
+    addFilesBtn?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      fileInput?.click();
+    });
+
+    addFolderBtn?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      folderInput?.click();
+    });
+
     dropZone?.addEventListener('click', () => {
       fileInput?.click();
     });
 
+    const stageFiles = (fileList) => {
+      const files = Array.from(fileList || []);
+      if (files.length === 0) return;
+      this.stagedFiles.push(...files);
+      this.ui.showSelectedFiles(this.stagedFiles);
+    };
+
     fileInput?.addEventListener('change', (e) => {
-      const file = e.target.files[0];
-      if (file) {
-        this.stagedFile = file;
-        this.ui.showSelectedFile(file);
-      }
+      stageFiles(e.target.files);
+      fileInput.value = '';
+    });
+
+    folderInput?.addEventListener('change', (e) => {
+      stageFiles(e.target.files);
+      folderInput.value = '';
     });
 
     // Drag and drop handlers
@@ -353,23 +434,23 @@ class App {
     dropZone?.addEventListener('drop', (e) => {
       const files = e.dataTransfer?.files;
       if (files && files.length > 0) {
-        this.stagedFile = files[0];
-        this.ui.showSelectedFile(this.stagedFile);
+        stageFiles(files);
       }
     });
 
     // Remove selected file
     removeBtn?.addEventListener('click', (e) => {
       e.stopPropagation();
-      this.stagedFile = null;
+      this.stagedFiles = [];
       if (fileInput) fileInput.value = '';
+      if (folderInput) folderInput.value = '';
       this.ui.showFileDropZone();
     });
 
     // Send File Button Trigger
     sendBtn?.addEventListener('click', async () => {
-      if (!this.stagedFile) {
-        this.ui.showToast('Please select a file to send.');
+      if (this.stagedFiles.length === 0 || this.isSendingFiles) {
+        this.ui.showToast('Please select files to send.');
         return;
       }
 
@@ -379,20 +460,38 @@ class App {
         return;
       }
 
+      const filesToSend = [...this.stagedFiles];
+      this.isSendingFiles = true;
+      this.cancelFileQueue = false;
       try {
-        await this.fileSender.sendFile(this.stagedFile, openChannels);
+        for (const file of filesToSend) {
+          if (this.cancelFileQueue) break;
+          await this.fileSender.sendFile(file, openChannels);
+          if (!this.cancelFileQueue) this.stagedFiles.shift();
+        }
+        if (!this.cancelFileQueue) {
+          this.ui.showToast(`Sent ${filesToSend.length} ${filesToSend.length === 1 ? 'file' : 'files'}`);
+          this.stagedFiles = [];
+          this.ui.showFileDropZone();
+        }
       } catch (err) {
-        console.error('[App] Error during file transmission:', err);
-        this.ui.showToast(`Transfer error: ${err.message}`);
-        this.ui.showFileDropZone();
+        if (!this.cancelFileQueue) {
+          console.error('[App] Error during file transmission:', err);
+          this.ui.showToast(`Transfer error: ${err.message}`);
+          this.ui.showSelectedFiles(this.stagedFiles);
+        }
+      } finally {
+        this.isSendingFiles = false;
       }
     });
 
     // Cancel Sender button
     cancelSenderBtn?.addEventListener('click', () => {
+      this.cancelFileQueue = true;
       this.fileSender.cancel();
       this.webrtc.send(JSON.stringify({ type: 'file-cancel' }));
       this.ui.showToast('File transfer cancelled');
+      this.stagedFiles = [];
       this.ui.showFileDropZone();
     });
 
@@ -461,9 +560,33 @@ class App {
 
     // Transfer completed "Send / Receive Another"
     doneBtn?.addEventListener('click', () => {
-      this.stagedFile = null;
+      this.stagedFiles = [];
       if (fileInput) fileInput.value = '';
+      if (folderInput) folderInput.value = '';
       this.ui.showFileDropZone();
+    });
+
+    this.ui.btnDeleteFile?.addEventListener('click', () => {
+      const fileInfo = this.receivedFileInfo
+        ? this.removeReceivedFile(this.receivedFileInfo.id)
+        : null;
+      this.ui.showFileDropZone();
+      this.ui.showToast(fileInfo?.isDirectStream
+        ? 'File entry removed. Delete the saved file using your device file manager.'
+        : 'Received file deleted from this page.');
+    });
+
+    this.ui.receivedFilesList?.addEventListener('click', (event) => {
+      const removeButton = event.target instanceof Element
+        ? event.target.closest('button[data-action="delete-received-file"]')
+        : null;
+      if (!removeButton) return;
+      const isCurrentFile = removeButton.dataset.fileId === this.receivedFileInfo?.id;
+      const fileInfo = this.removeReceivedFile(removeButton.dataset.fileId);
+      if (isCurrentFile) this.ui.showFileDropZone();
+      this.ui.showToast(fileInfo?.isDirectStream
+        ? 'File entry removed. Delete the saved file using your device file manager.'
+        : 'Received file deleted from this page.');
     });
 
     // FileSender Event Listeners
@@ -503,16 +626,16 @@ class App {
     });
 
     this.fileSender.on('complete', ({ file, crc32 }) => {
+      this.recordCompletedTransfer('sent');
       this.ui.showToast(`Sent "${file.name}" (CRC32: ${crc32})`);
-      this.stagedFile = null;
-      if (fileInput) fileInput.value = '';
-      this.ui.showFileDropZone();
     });
 
     this.fileSender.on('cancelled', () => {
       this.ui.showToast('Transfer cancelled');
-      this.stagedFile = null;
+      this.cancelFileQueue = true;
+      this.stagedFiles = [];
       if (fileInput) fileInput.value = '';
+      if (folderInput) folderInput.value = '';
       this.ui.showFileDropZone();
     });
 
@@ -553,6 +676,10 @@ class App {
     });
 
     this.fileReceiver.on('complete', (fileInfo) => {
+      this.receivedFileInfo = fileInfo;
+      this.receivedFiles.unshift(fileInfo);
+      this.ui.renderReceivedFiles(this.receivedFiles);
+      this.recordCompletedTransfer('received');
       const msg = fileInfo.isDirectStream 
         ? `Saved "${fileInfo.name}" directly to disk!` 
         : `Received "${fileInfo.name}". Ready to download.`;
@@ -729,6 +856,8 @@ class App {
       console.log('[App] RTCPeerConnection state:', state);
       if (state === 'connected') {
         this.clearConnectingTimeout();
+        clearTimeout(this.relayFailureTimer);
+        this.relayFailureTimer = null;
         this.ui.setNegotiationStatus('P2P Connection Established');
 
         // Analyze connection type and candidate topology (LAN vs Wi-Fi vs Cellular vs Relay)
@@ -743,9 +872,28 @@ class App {
         this.ui.setGlobalStatus('connecting', 'Reconnecting link...');
       } else if (state === 'failed') {
         this.clearConnectingTimeout();
-        this.ui.setGlobalStatus('error', 'WebRTC Connection Failed');
-        this.ui.showToast('Direct connection failed. Symmetric NAT/Firewall may require a TURN relay.');
-        this.ui.showConnectingTimeoutHelp(true);
+        const relayStarted = await this.webrtc.retryWithRelay();
+        if (relayStarted) {
+          this.ui.setGlobalStatus('connecting', 'Retrying via TURN relay...');
+          this.ui.showToast('Direct connection failed. Retrying through the configured TURN relay.');
+        } else if (this.webrtc.hasTurnServers && !this.isInitiator && !this.webrtc.relayRetryAttempted) {
+          this.ui.setGlobalStatus('connecting', 'Waiting for TURN relay retry...');
+          this.ui.showToast('Waiting for the host to retry using the configured TURN relay.');
+          clearTimeout(this.relayFailureTimer);
+          this.relayFailureTimer = setTimeout(() => {
+            if (this.webrtc.peerConnection?.connectionState !== 'connected') {
+              this.ui.setGlobalStatus('error', 'WebRTC Connection Failed');
+              this.ui.showToast('TURN relay retry did not connect. Check the TURN service and credentials.');
+              this.ui.showConnectingTimeoutHelp(true);
+            }
+          }, 20_000);
+        } else {
+          this.ui.setGlobalStatus('error', 'WebRTC Connection Failed');
+          this.ui.showToast(this.webrtc.hasTurnServers
+            ? 'The direct and TURN relay connections failed. Check your TURN service and credentials.'
+            : 'Direct connection failed. Configure a TURN relay in the server environment and try again.');
+          this.ui.showConnectingTimeoutHelp(true);
+        }
       } else if (state === 'closed') {
         this.clearConnectingTimeout();
         if (!this.isInitiator || !this.currentRoomCode) {
@@ -796,8 +944,28 @@ class App {
             case 'file-start':
               this.fileReceiver.handleMetadata(msg);
               break;
-            case 'file-end':
-              this.fileReceiver.handleEnd(msg);
+            case 'file-end': {
+              const fileId = msg.id;
+              this.fileReceiver.handleEnd(msg).then((fileInfo) => {
+                this.webrtc.send(JSON.stringify({
+                  type: 'file-receive-ack',
+                  id: fileInfo.id,
+                  receivedBytes: fileInfo.receivedBytes,
+                  checksumVerified: fileInfo.checksumVerified
+                }));
+              }).catch((err) => {
+                this.webrtc.send(JSON.stringify({
+                  type: 'file-receive-reject',
+                  id: fileId,
+                  reason: err.message
+                }));
+                this.ui.showToast(`Could not verify received file: ${err.message}`);
+              });
+              break;
+            }
+            case 'file-receive-ack':
+            case 'file-receive-reject':
+              this.fileSender.handleReceiveResult(msg);
               break;
             case 'file-cancel':
               this.fileReceiver.handleCancel(msg);
@@ -883,7 +1051,8 @@ class App {
     this.currentRoomCode = null;
     this.isInitiator = false;
     this.webrtc.setIsInitiator(false);
-    this.stagedFile = null;
+    this.stagedFiles = [];
+    this.cancelFileQueue = true;
     if (this.ui.joinInput) {
       this.ui.joinInput.value = '';
     }

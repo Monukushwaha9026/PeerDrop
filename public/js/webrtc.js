@@ -9,6 +9,9 @@ export class WebRTCManager {
     this.numChannels = numChannels;
     this.hasEmittedOpen = false;
     this.iceServers = [{ urls: 'stun:stun.l.google.com:19302' }];
+    this.hasTurnServers = false;
+    this.relayRetryAttempted = false;
+    this.forceRelay = false;
     this.iceCandidateQueue = [];
     this.listeners = new Map();
     this.isInitiator = false;
@@ -16,7 +19,14 @@ export class WebRTCManager {
   }
 
   setIsInitiator(isInitiator) {
-    this.isInitiator = Boolean(isInitiator);
+    const nextRole = Boolean(isInitiator);
+    if (this.isInitiator !== nextRole) this.resetRelayFallback();
+    this.isInitiator = nextRole;
+  }
+
+  resetRelayFallback() {
+    this.relayRetryAttempted = false;
+    this.forceRelay = false;
   }
 
   on(event, callback) {
@@ -52,7 +62,11 @@ export class WebRTCManager {
         const data = await res.json();
         if (data.iceServers && data.iceServers.length > 0) {
           this.iceServers = data.iceServers;
-          console.log('[WebRTC] Loaded ICE configuration:', this.iceServers);
+          this.hasTurnServers = this.iceServers.some(server => {
+            const urls = Array.isArray(server.urls) ? server.urls : [server.urls];
+            return urls.some(url => typeof url === 'string' && /^turns?:/i.test(url));
+          });
+          console.log(`[WebRTC] Loaded ICE configuration (${this.hasTurnServers ? 'TURN relay available' : 'STUN only'})`);
         }
       }
     } catch (err) {
@@ -63,12 +77,14 @@ export class WebRTCManager {
   setupSignalingListeners() {
     this.signaling.on('peer-joined', async () => {
       console.log('[WebRTC] Peer joined room. Initiating WebRTC connection...');
+      this.resetRelayFallback();
       await this.initiateConnection();
     });
 
     this.signaling.on('peer-reconnected', async () => {
       console.log('[WebRTC] Peer reconnected. Initiating WebRTC connection if host...');
       if (this.isInitiator) {
+        this.resetRelayFallback();
         await this.initiateConnection();
       }
     });
@@ -76,12 +92,13 @@ export class WebRTCManager {
     this.signaling.on('peer-reconnecting', () => {
       console.log('[WebRTC] Peer is reconnecting. Closing current RTCPeerConnection...');
       this.close();
+      this.resetRelayFallback();
       this.emit('peer-reconnecting');
     });
 
-    this.signaling.on('offer', async ({ sdp }) => {
+    this.signaling.on('offer', async ({ sdp, relayOnly }) => {
       console.log('[WebRTC] Received SDP offer from peer');
-      await this.handleOffer(sdp);
+      await this.handleOffer(sdp, relayOnly);
     });
 
     this.signaling.on('answer', async ({ sdp }) => {
@@ -97,42 +114,44 @@ export class WebRTCManager {
       console.log('[WebRTC] Peer left room');
       this.emit('peer-left');
       this.close();
+      this.resetRelayFallback();
     });
   }
 
-  createPeerConnection() {
+  createPeerConnection({ forceRelay = this.forceRelay } = {}) {
     this.close();
 
-    console.log('[WebRTC] Creating RTCPeerConnection with ICE servers:', this.iceServers);
-    this.peerConnection = new RTCPeerConnection({
-      iceServers: this.iceServers
+    console.log(`[WebRTC] Creating RTCPeerConnection (${forceRelay ? 'TURN relay only' : 'direct and relay candidates'})`);
+    const connection = new RTCPeerConnection({
+      iceServers: this.iceServers,
+      iceTransportPolicy: forceRelay ? 'relay' : 'all'
     });
+    this.peerConnection = connection;
     this.dataChannels = [];
     this.hasEmittedOpen = false;
 
-    this.peerConnection.onicecandidate = (event) => {
+    connection.onicecandidate = (event) => {
       if (event.candidate) {
         this.signaling.sendCandidate(event.candidate);
       }
     };
 
-    this.peerConnection.onconnectionstatechange = () => {
-      const state = this.peerConnection ? this.peerConnection.connectionState : 'closed';
+    connection.onconnectionstatechange = () => {
+      if (this.peerConnection !== connection) return;
+      const state = connection.connectionState;
       console.log(`[WebRTC] Connection state changed: ${state}`);
       this.emit('connectionstatechange', state);
-      if (state === 'failed') {
-        this.emit('error', new Error('WebRTC connection failed. Please check network/STUN settings.'));
-      }
     };
 
-    this.peerConnection.oniceconnectionstatechange = () => {
-      const state = this.peerConnection ? this.peerConnection.iceConnectionState : 'closed';
+    connection.oniceconnectionstatechange = () => {
+      if (this.peerConnection !== connection) return;
+      const state = connection.iceConnectionState;
       console.log(`[WebRTC] ICE connection state: ${state}`);
       this.emit('iceconnectionstatechange', state);
     };
 
     // Receiver listener for RTCDataChannels created by the initiator
-    this.peerConnection.ondatachannel = (event) => {
+    connection.ondatachannel = (event) => {
       const label = event.channel.label;
       console.log('[WebRTC] Received remote RTCDataChannel:', label);
       const match = label.match(/file-transfer-(\d+)/);
@@ -144,17 +163,17 @@ export class WebRTCManager {
       this.setupDataChannel(event.channel, idx);
     };
 
-    return this.peerConnection;
+    return connection;
   }
 
   // Initiator starts offer with multi-data-channel pool
-  async initiateConnection() {
-    this.createPeerConnection();
+  async initiateConnection({ forceRelay = this.forceRelay } = {}) {
+    const connection = this.createPeerConnection({ forceRelay });
 
     console.log(`[WebRTC] Creating ${this.numChannels} parallel RTCDataChannels for high-speed striping`);
     this.dataChannels = [];
     for (let i = 0; i < this.numChannels; i++) {
-      const channel = this.peerConnection.createDataChannel(`file-transfer-${i}`, {
+      const channel = connection.createDataChannel(`file-transfer-${i}`, {
         ordered: true
       });
       this.dataChannels[i] = channel;
@@ -163,17 +182,31 @@ export class WebRTCManager {
     this.dataChannel = this.dataChannels[0];
 
     try {
-      const offer = await this.peerConnection.createOffer();
-      await this.peerConnection.setLocalDescription(offer);
-      this.signaling.sendOffer(this.peerConnection.localDescription);
+      const offer = await connection.createOffer();
+      await connection.setLocalDescription(offer);
+      if (!this.signaling.sendOffer(connection.localDescription, forceRelay)) {
+        throw new Error('Could not send WebRTC offer through signaling');
+      }
+      return true;
     } catch (err) {
       console.error('[WebRTC] Error creating offer:', err);
       this.emit('error', err);
+      return false;
     }
   }
 
-  async handleOffer(sdp) {
-    this.createPeerConnection();
+  async retryWithRelay() {
+    if (!this.isInitiator || !this.hasTurnServers || this.relayRetryAttempted) return false;
+
+    this.relayRetryAttempted = true;
+    this.forceRelay = true;
+    console.warn('[WebRTC] Direct ICE failed; retrying the connection through TURN');
+    return this.initiateConnection({ forceRelay: true });
+  }
+
+  async handleOffer(sdp, relayOnly = false) {
+    this.forceRelay = Boolean(relayOnly && this.hasTurnServers);
+    this.createPeerConnection({ forceRelay: this.forceRelay });
 
     try {
       await this.peerConnection.setRemoteDescription(new RTCSessionDescription(sdp));
@@ -181,7 +214,9 @@ export class WebRTCManager {
 
       const answer = await this.peerConnection.createAnswer();
       await this.peerConnection.setLocalDescription(answer);
-      this.signaling.sendAnswer(this.peerConnection.localDescription);
+      if (!this.signaling.sendAnswer(this.peerConnection.localDescription)) {
+        throw new Error('Could not send WebRTC answer through signaling');
+      }
     } catch (err) {
       console.error('[WebRTC] Error handling offer:', err);
       this.emit('error', err);

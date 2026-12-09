@@ -139,7 +139,7 @@ export class SignalingClient {
   }
 
   handleMessage(message) {
-    const { type, code, role, peerId, sdp, candidate, error, message: msgText, hasPartner } = message;
+    const { type, code, role, peerId, sdp, relayOnly, candidate, error, message: msgText, hasPartner } = message;
 
     switch (type) {
       case 'pong':
@@ -167,7 +167,7 @@ export class SignalingClient {
         this.emit('peer-joined');
         break;
       case 'offer':
-        this.emit('offer', { sdp });
+        this.emit('offer', { sdp, relayOnly });
         break;
       case 'answer':
         this.emit('answer', { sdp });
@@ -219,8 +219,8 @@ export class SignalingClient {
     });
   }
 
-  sendOffer(sdp) {
-    return this.send('offer', { sdp });
+  sendOffer(sdp, relayOnly = false) {
+    return this.send('offer', { sdp, relayOnly });
   }
 
   sendAnswer(sdp) {

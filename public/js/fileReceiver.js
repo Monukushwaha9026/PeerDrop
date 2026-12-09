@@ -61,8 +61,13 @@ export class FileReceiver {
       mimeType: metadata.mimeType || 'application/octet-stream',
       receivedBytes: 0,
       chunks: [],
+      chunkMetadata: [],
+      pendingCrcChunks: new Map(),
+      nextCrcChunk: 0,
       isFramed: false,
       runningCrc: 0,
+      transferError: null,
+      streamWriteError: null,
       writableStream: this.directStreamWritable,
       streamWritePromise: Promise.resolve(),
       isDirectStream: Boolean(this.directStreamWritable),
@@ -78,147 +83,204 @@ export class FileReceiver {
       return;
     }
 
+    const file = this.currentFile;
     const { chunkIndex, offset, payload, framed } = unframeChunk(arrayBuffer);
 
     if (framed) {
-      this.currentFile.isFramed = true;
-      this.currentFile.receivedBytes += payload.byteLength;
+      file.isFramed = true;
+      if (file.chunkMetadata[chunkIndex]) {
+        file.transferError = new Error(`Duplicate chunk received: ${chunkIndex}`);
+        return;
+      }
+      if (offset + payload.byteLength > file.size) {
+        file.transferError = new Error(`Chunk exceeds expected file size: ${chunkIndex}`);
+        return;
+      }
 
-      if (this.currentFile.isDirectStream && this.currentFile.writableStream) {
+      file.chunkMetadata[chunkIndex] = { offset, length: payload.byteLength };
+      file.receivedBytes += payload.byteLength;
+
+      if (file.isDirectStream && file.writableStream) {
+        if (chunkIndex === file.nextCrcChunk) {
+          file.runningCrc = crc32Update(file.runningCrc, new Uint8Array(payload));
+          file.nextCrcChunk++;
+          while (file.pendingCrcChunks.has(file.nextCrcChunk)) {
+            const nextPayload = file.pendingCrcChunks.get(file.nextCrcChunk);
+            file.pendingCrcChunks.delete(file.nextCrcChunk);
+            file.runningCrc = crc32Update(file.runningCrc, new Uint8Array(nextPayload));
+            file.nextCrcChunk++;
+          }
+        } else {
+          file.pendingCrcChunks.set(chunkIndex, payload);
+        }
+
         // Direct stream: seek to chunk's exact byte offset and write non-blocking
-        this.currentFile.streamWritePromise = this.currentFile.streamWritePromise
-          .then(async () => {
-            if (typeof this.currentFile.writableStream.seek === 'function') {
-              await this.currentFile.writableStream.seek(offset);
-            }
-            await this.currentFile.writableStream.write(payload);
-          })
-          .catch(err => console.error('[FileReceiver] Error writing direct stream chunk:', err));
+        this.queueDirectWrite(file, offset, payload);
       } else {
         // Store in index-ordered array for out-of-order multi-channel reassembly
-        this.currentFile.chunks[chunkIndex] = payload;
+        file.chunks[chunkIndex] = payload;
       }
     } else {
       // Legacy sequential unframed fallback
       const uint8 = new Uint8Array(arrayBuffer);
-      this.currentFile.runningCrc = crc32Update(this.currentFile.runningCrc, uint8);
-      this.currentFile.receivedBytes += arrayBuffer.byteLength;
+      file.runningCrc = crc32Update(file.runningCrc, uint8);
+      const offset = file.receivedBytes;
+      file.receivedBytes += arrayBuffer.byteLength;
 
-      if (this.currentFile.isDirectStream && this.currentFile.writableStream) {
-        this.currentFile.streamWritePromise = this.currentFile.streamWritePromise
-          .then(() => this.currentFile.writableStream.write(arrayBuffer))
-          .catch(err => console.error('[FileReceiver] Error writing direct stream chunk:', err));
+      if (file.isDirectStream && file.writableStream) {
+        this.queueDirectWrite(file, offset, arrayBuffer);
       } else {
-        this.currentFile.chunks.push(arrayBuffer);
+        file.chunks.push(arrayBuffer);
       }
     }
 
-    const totalBytes = this.currentFile.size;
+    const totalBytes = file.size;
     const now = performance.now();
 
     // High-performance throttling: Update UI progress at ~20 FPS (every 50ms) or at 100% completion
-    if (!this.lastProgressEmit || now - this.lastProgressEmit >= 50 || this.currentFile.receivedBytes >= totalBytes) {
+    if (!this.lastProgressEmit || now - this.lastProgressEmit >= 50 || file.receivedBytes >= totalBytes) {
       this.lastProgressEmit = now;
       const percent = totalBytes > 0 
-        ? Math.min(100, Math.round((this.currentFile.receivedBytes / totalBytes) * 100))
+        ? Math.min(100, Math.round((file.receivedBytes / totalBytes) * 100))
         : 100;
-      const stats = this.speedTracker.update(this.currentFile.receivedBytes, totalBytes);
+      const stats = this.speedTracker.update(file.receivedBytes, totalBytes);
 
       this.emit('progress', {
-        id: this.currentFile.id,
-        bytesReceived: this.currentFile.receivedBytes,
+        id: file.id,
+        bytesReceived: file.receivedBytes,
         totalBytes,
         percent,
         speedFormatted: stats.speedFormatted,
         etaFormatted: stats.etaFormatted,
-        isDirectStream: this.currentFile.isDirectStream,
+        isDirectStream: file.isDirectStream,
         isPaused: this.isPaused
       });
     }
   }
 
+  queueDirectWrite(file, offset, payload) {
+    file.streamWritePromise = file.streamWritePromise.then(async () => {
+      if (file.streamWriteError) return;
+      try {
+        if (typeof file.writableStream.seek === 'function') {
+          await file.writableStream.seek(offset);
+        }
+        await file.writableStream.write(payload);
+      } catch (err) {
+        file.streamWriteError = err;
+        console.error('[FileReceiver] Error writing direct stream chunk:', err);
+      }
+    });
+  }
+
   async handleEnd(endMsg) {
     if (!this.currentFile) return;
 
-    console.log(`[FileReceiver] Reassembling file: ${this.currentFile.name} (${this.currentFile.receivedBytes} bytes)`);
-
-    let calculatedCrc = null;
-    if (this.currentFile.isFramed) {
-      let runningCrc = 0;
-      for (let i = 0; i < this.currentFile.chunks.length; i++) {
-        const ch = this.currentFile.chunks[i];
-        if (ch) {
-          runningCrc = crc32Update(runningCrc, new Uint8Array(ch));
-        }
-      }
-      calculatedCrc = formatChecksum(runningCrc);
-    } else {
-      calculatedCrc = formatChecksum(this.currentFile.runningCrc);
-    }
-
-    const expectedCrc = endMsg.crc32 ? formatChecksum(endMsg.crc32) : null;
-    let checksumVerified = false;
-
-    if (expectedCrc) {
-      checksumVerified = (calculatedCrc === expectedCrc);
-      console.log(`[FileReceiver] Checksum check: calculated=${calculatedCrc}, expected=${expectedCrc}, match=${checksumVerified}`);
-    }
+    const file = this.currentFile;
+    console.log(`[FileReceiver] Reassembling file: ${file.name} (${file.receivedBytes} bytes)`);
 
     try {
+      if (file.transferError) throw file.transferError;
+      if (file.receivedBytes !== file.size) {
+        throw new Error(`Incomplete file: received ${file.receivedBytes} of ${file.size} bytes`);
+      }
+
+      if (file.isFramed) {
+        let expectedOffset = 0;
+        for (let i = 0; i < file.chunkMetadata.length; i++) {
+          const chunk = file.chunkMetadata[i];
+          if (!chunk || chunk.offset !== expectedOffset) {
+            throw new Error(`Missing or out-of-order file chunk: ${i}`);
+          }
+          expectedOffset += chunk.length;
+        }
+        if (expectedOffset !== file.size) {
+          throw new Error(`Received chunks cover ${expectedOffset} of ${file.size} bytes`);
+        }
+        if (file.isDirectStream && file.nextCrcChunk !== file.chunkMetadata.length) {
+          throw new Error('Cannot verify all streamed file chunks');
+        }
+      }
+
+      const calculatedCrc = formatChecksum(file.isFramed && !file.isDirectStream
+        ? file.chunks.reduce(
+          (crc, chunk) => crc32Update(crc, new Uint8Array(chunk)),
+          0
+        )
+        : file.runningCrc);
+      const expectedCrc = endMsg.crc32 ? formatChecksum(endMsg.crc32) : null;
+      if (!expectedCrc) throw new Error('Sender did not provide a file checksum');
+      const checksumVerified = calculatedCrc === expectedCrc;
+      console.log(`[FileReceiver] Checksum check: calculated=${calculatedCrc}, expected=${expectedCrc}, match=${checksumVerified}`);
+      if (!checksumVerified) throw new Error('File checksum verification failed');
+
       let blob = null;
       let downloadUrl = null;
       let calculatedSha256 = null;
 
-      if (this.currentFile.isDirectStream && this.currentFile.writableStream) {
-        // Direct stream completed: wait for all queued chunk writes then close stream
-        try {
-          if (this.currentFile.streamWritePromise) {
-            await this.currentFile.streamWritePromise;
-          }
-          await this.currentFile.writableStream.close();
-          console.log('[FileReceiver] Direct-to-Disk stream closed successfully');
-        } catch (err) {
-          console.error('[FileReceiver] Error closing disk stream:', err);
+      if (file.isDirectStream && file.writableStream) {
+        await file.streamWritePromise;
+        if (file.streamWriteError) {
+          throw new Error(`Could not write received file: ${file.streamWriteError.message}`);
         }
+        await file.writableStream.close();
+        console.log('[FileReceiver] Direct-to-Disk stream closed successfully');
       } else {
         // Blob reconstruction in exact chunk index sequence
-        blob = new Blob(this.currentFile.chunks, { type: this.currentFile.mimeType });
+        blob = new Blob(file.chunks, { type: file.mimeType });
         downloadUrl = URL.createObjectURL(blob);
+        file.downloadUrl = downloadUrl;
 
         // Calculate SHA-256 for verification if provided (for files <= 10MB)
-        if (endMsg.sha256 && this.currentFile.size <= 10 * 1024 * 1024) {
+        if (endMsg.sha256 && file.size <= 10 * 1024 * 1024) {
           try {
             const buf = await blob.arrayBuffer();
             calculatedSha256 = await computeSha256(buf);
-            if (calculatedSha256 && endMsg.sha256) {
-              checksumVerified = checksumVerified && (calculatedSha256.toLowerCase() === endMsg.sha256.toLowerCase());
-            }
-          } catch (_) {}
+          } catch (err) {
+            console.warn('[FileReceiver] SHA-256 verification unavailable:', err);
+          }
+          if (calculatedSha256 && calculatedSha256.toLowerCase() !== endMsg.sha256.toLowerCase()) {
+            throw new Error('File SHA-256 verification failed');
+          }
         }
       }
 
       const fileInfo = {
-        id: this.currentFile.id,
-        name: this.currentFile.name,
-        size: this.currentFile.size,
-        receivedBytes: this.currentFile.receivedBytes,
-        mimeType: this.currentFile.mimeType,
+        id: file.id,
+        name: file.name,
+        size: file.size,
+        receivedBytes: file.receivedBytes,
+        mimeType: file.mimeType,
         blob,
         downloadUrl,
-        isDirectStream: this.currentFile.isDirectStream,
+        isDirectStream: file.isDirectStream,
         crc32: calculatedCrc,
         sha256: calculatedSha256 || endMsg.sha256,
-        checksumVerified: expectedCrc ? checksumVerified : true
+        checksumVerified: true
       };
 
       // Clear memory buffer
-      this.currentFile.chunks = [];
+      file.chunks = [];
+      this.currentFile = null;
       this.directStreamWritable = null;
 
       this.emit('complete', fileInfo);
     } catch (err) {
       console.error('[FileReceiver] Error finishing file reception:', err);
+      if (file.isDirectStream && file.writableStream) {
+        await file.streamWritePromise;
+        try {
+          await file.writableStream.abort(err);
+        } catch (abortError) {
+          console.error('[FileReceiver] Error aborting incomplete disk stream:', abortError);
+        }
+      }
+      if (file.downloadUrl) URL.revokeObjectURL(file.downloadUrl);
+      file.chunks = [];
+      this.currentFile = null;
+      this.directStreamWritable = null;
       this.emit('error', err);
+      throw err;
     }
   }
 

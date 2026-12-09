@@ -14,6 +14,7 @@
 ## ✨ Features
 
 - **🚀 Multi-DataChannel Striping (4x Channels)**: Files are striped and transferred concurrently across up to 4 parallel WebRTC DataChannels with 16-byte `PDCK` binary framing, eliminating SCTP head-of-line blocking and saturating local bandwidth.
+- **📁 Multi-File & Folder Transfers**: Select multiple files, add files from multiple folders, or drag and drop files; each file is sent directly to the connected peer in sequence.
 - **🧠 Server-Driven Adaptive Policy Engine**: Automatically evaluates peer device telemetry (CPU cores, RAM, battery, network link) on the server to dynamically dispatch tailored transfer recipes (`GIGABIT_LAN_BEAST`, `WIFI_LOCAL_TURBO`, `CELLULAR_5G_BURST`, `CELLULAR_LTE_PACED`) and specialized modular engines (`engine-desktop-turbo.js` vs. `engine-mobile-lite.js`).
 - **⚡ Direct-to-Disk Streaming (Zero-RAM Overhead)**: Native Chromium File System Access API integration (`showSaveFilePicker`) writes incoming chunks directly to disk at their exact byte offsets, enabling 5GB–10GB+ file transfers with a constant ~30 MB RAM footprint.
 - **🛡️ Cryptographic Bit-for-Bit Integrity**: Computes streaming CRC-32 (pre-computed 256-entry table) and SHA-256 in real time without memory copies, awarding a verified green shield badge upon mathematical equality.
@@ -24,6 +25,22 @@
 - **🔒 Privacy First**: Your files never touch a server or cloud storage—transfers happen entirely device-to-device across encrypted peer tunnels.
 
 > 📖 **Deep Technical Details**: For complete architectural diagrams, protocol specs, and algorithmic workflows, see [SYSTEM_ARCHITECTURE.md](SYSTEM_ARCHITECTURE.md).
+
+## TURN relay fallback
+
+PeerDrop uses STUN for direct connections by default. Some carrier, office, school, and restrictive Wi-Fi networks block direct peer connections. For those cases, configure a TURN service on the server; after a failed direct attempt, the host signals a single retry and both peers use relay-only ICE candidates.
+
+Set these environment variables in the server deployment (for example, Render's service environment settings):
+
+```ini
+TURN_SERVER=turn:turn.example.com:3478?transport=udp,turns:turn.example.com:443?transport=tcp
+TURN_USERNAME=<provider username>
+TURN_PASSWORD=<provider credential>
+```
+
+Replace the example URLs and credentials with values from a TURN provider you control. Prefer TLS/TCP on port 443 as one URL for networks that block UDP. TURN relays encrypted WebRTC traffic, but consume relay bandwidth and may be slower than a direct connection. Do not commit credentials; use deployment secrets. TURN credentials must be sent to browsers for WebRTC, so static credentials can be copied from clients. Use provider-issued short-lived credentials where available; long-lived credentials should be treated as public and rotated.
+
+After setting the variables, redeploy/restart the service and reload both browsers. Without a configured TURN service, the app cannot provide relay fallback.
 
 ---
 

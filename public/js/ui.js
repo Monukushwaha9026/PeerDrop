@@ -39,7 +39,11 @@ export class UIManager {
     // File Transfer Elements
     this.fileDropZone = document.getElementById('file-drop-zone');
     this.fileInput = document.getElementById('file-input');
+    this.folderInput = document.getElementById('folder-input');
     this.btnBrowseFile = document.getElementById('btn-browse-file');
+    this.btnBrowseFolder = document.getElementById('btn-browse-folder');
+    this.btnAddFiles = document.getElementById('btn-add-files');
+    this.btnAddFolder = document.getElementById('btn-add-folder');
     this.fileSelectedCard = document.getElementById('file-selected-card');
     this.selectedFileName = document.getElementById('selected-file-name');
     this.selectedFileSize = document.getElementById('selected-file-size');
@@ -79,10 +83,16 @@ export class UIManager {
     this.completedFileName = document.getElementById('completed-file-name');
     this.completedFileSize = document.getElementById('completed-file-size');
     this.btnDownloadFile = document.getElementById('btn-download-file');
+    this.btnDeleteFile = document.getElementById('btn-delete-file');
     this.btnReceiveAnother = document.getElementById('btn-receive-another');
     this.integrityBadge = document.getElementById('integrity-badge');
     this.integrityText = document.getElementById('integrity-text');
     this.integrityHash = document.getElementById('integrity-hash');
+    this.sentFileCount = document.getElementById('sent-file-count');
+    this.receivedFileCount = document.getElementById('received-file-count');
+    this.receivedFilesCount = document.getElementById('received-files-count');
+    this.receivedFilesEmpty = document.getElementById('received-files-empty');
+    this.receivedFilesList = document.getElementById('received-files-list');
 
     // Direct Disk Streaming Controls
     this.directStreamBanner = document.getElementById('direct-stream-banner');
@@ -544,15 +554,81 @@ export class UIManager {
     if (this.senderProgressCard) this.senderProgressCard.style.display = 'none';
     if (this.receiverProgressCard) this.receiverProgressCard.style.display = 'none';
     if (this.fileCompletedCard) this.fileCompletedCard.style.display = 'none';
+    this.btnDownloadFile?.removeAttribute('href');
     if (this.fileInput) this.fileInput.value = '';
+    if (this.folderInput) this.folderInput.value = '';
   }
 
-  showSelectedFile(file) {
+  updateTransferCounts({ sent, received }) {
+    if (this.sentFileCount) this.sentFileCount.textContent = String(sent);
+    if (this.receivedFileCount) this.receivedFileCount.textContent = String(received);
+  }
+
+  renderReceivedFiles(files) {
+    if (!this.receivedFilesList) return;
+
+    this.receivedFilesList.replaceChildren();
+    if (this.receivedFilesCount) this.receivedFilesCount.textContent = String(files.length);
+    if (this.receivedFilesEmpty) {
+      this.receivedFilesEmpty.style.display = files.length === 0 ? 'block' : 'none';
+    }
+
+    for (const fileInfo of files) {
+      const item = document.createElement('div');
+      item.className = 'received-file-item';
+
+      const details = document.createElement('div');
+      details.className = 'received-file-details';
+      const name = document.createElement('div');
+      name.className = 'received-file-name';
+      name.textContent = fileInfo.name;
+      name.title = fileInfo.name;
+      const size = document.createElement('div');
+      size.className = 'received-file-size';
+      size.textContent = fileInfo.isDirectStream
+        ? `${formatBytes(fileInfo.size)} · Saved to device`
+        : formatBytes(fileInfo.size);
+      details.append(name, size);
+
+      const actions = document.createElement('div');
+      actions.className = 'received-file-actions';
+      if (fileInfo.downloadUrl) {
+        const download = document.createElement('a');
+        download.className = 'btn btn-secondary-ghost btn-sm';
+        download.href = fileInfo.downloadUrl;
+        download.download = fileInfo.name;
+        download.textContent = 'Download';
+        actions.appendChild(download);
+      }
+
+      const remove = document.createElement('button');
+      remove.type = 'button';
+      remove.className = 'btn btn-secondary-ghost btn-sm';
+      remove.dataset.action = 'delete-received-file';
+      remove.dataset.fileId = fileInfo.id;
+      remove.textContent = fileInfo.isDirectStream ? 'Remove' : 'Delete';
+      remove.title = fileInfo.isDirectStream
+        ? 'Remove this entry. Delete the saved file using your device file manager.'
+        : 'Delete this received file from this page.';
+      actions.appendChild(remove);
+
+      item.append(details, actions);
+      this.receivedFilesList.appendChild(item);
+    }
+  }
+
+  showSelectedFiles(files) {
     if (this.fileDropZone) this.fileDropZone.style.display = 'none';
+    if (this.senderProgressCard) this.senderProgressCard.style.display = 'none';
+    if (this.receiverProgressCard) this.receiverProgressCard.style.display = 'none';
+    if (this.fileCompletedCard) this.fileCompletedCard.style.display = 'none';
     if (this.fileSelectedCard) {
-      this.selectedFileName.textContent = truncateFilename(file.name, 28);
-      this.selectedFileName.title = file.name;
-      this.selectedFileSize.textContent = formatBytes(file.size);
+      const totalSize = files.reduce((total, file) => total + file.size, 0);
+      const fileNames = files.map(file => file.name);
+      const label = files.length === 1 ? fileNames[0] : `${files.length} files selected`;
+      this.selectedFileName.textContent = truncateFilename(label, 28);
+      this.selectedFileName.title = fileNames.join('\n');
+      this.selectedFileSize.textContent = `${formatBytes(totalSize)}${files.length > 1 ? ` · ${files.length} files` : ''}`;
       this.fileSelectedCard.style.display = 'block';
       this.fileSelectedCard.classList.remove('card-emerge');
       void this.fileSelectedCard.offsetWidth;
@@ -650,6 +726,7 @@ export class UIManager {
       : (totalBytes || 0);
 
     if (this.fileDropZone) this.fileDropZone.style.display = 'none';
+    if (this.fileCompletedCard) this.fileCompletedCard.style.display = 'none';
     if (this.receiverProgressCard) {
       this.receiverFileName.textContent = truncateFilename(name, 28);
       this.receiverPercentText.textContent = '0%';
@@ -734,12 +811,20 @@ export class UIManager {
         const titleEl = this.fileCompletedCard.querySelector('.completed-title');
         if (titleEl) titleEl.textContent = 'Saved Directly to Disk ✓';
         this.btnDownloadFile.style.display = 'none';
+        if (this.btnDeleteFile) {
+          this.btnDeleteFile.textContent = 'Dismiss';
+          this.btnDeleteFile.title = 'The file is already saved to disk; use your device file manager to delete it.';
+        }
       } else {
         const titleEl = this.fileCompletedCard.querySelector('.completed-title');
         if (titleEl) titleEl.textContent = 'File Ready to Download';
         this.btnDownloadFile.style.display = 'inline-flex';
         this.btnDownloadFile.href = fileInfo.downloadUrl;
         this.btnDownloadFile.download = fileInfo.name;
+        if (this.btnDeleteFile) {
+          this.btnDeleteFile.textContent = 'Delete';
+          this.btnDeleteFile.title = 'Delete the received file from this page.';
+        }
       }
 
       this.fileCompletedCard.style.display = 'block';

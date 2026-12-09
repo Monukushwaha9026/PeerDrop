@@ -17,6 +17,7 @@ export class FileSender {
     this.isPaused = false;
     this.pausePromise = null;
     this.pauseResolver = null;
+    this.pendingReceipt = null;
   }
 
   applyRecipe(recipe) {
@@ -179,9 +180,8 @@ export class FileSender {
     let nextChunkPromise = file.slice(offset, offset + getSliceSize()).arrayBuffer();
 
     while (offset < totalBytes) {
-      if (this.currentTransfer.cancelled) {
+      if (!this.currentTransfer || this.currentTransfer.cancelled) {
         console.log(`[FileSender] Transfer cancelled for ${file.name}`);
-        this.emit('cancelled', { id: fileId });
         return;
       }
 
@@ -200,7 +200,7 @@ export class FileSender {
         }
         await this.pausePromise;
         lastYieldTime = performance.now();
-        if (this.currentTransfer.cancelled) return;
+        if (!this.currentTransfer || this.currentTransfer.cancelled) return;
       }
 
       // Continuous Speed Adaptation
@@ -314,7 +314,27 @@ export class FileSender {
       crc32: crc32Hex,
       sha256: sha256Hex
     };
-    this.dataChannel.send(JSON.stringify(endMsg));
+    const receiptPromise = new Promise((resolve, reject) => {
+      const timeout = setTimeout(() => {
+        if (this.pendingReceipt?.id === fileId) this.pendingReceipt = null;
+        reject(new Error(`Timed out waiting for receiver verification of "${file.name}"`));
+      }, 60_000);
+      this.pendingReceipt = {
+        id: fileId,
+        expectedBytes: totalBytes,
+        resolve,
+        reject,
+        timeout
+      };
+    });
+
+    try {
+      this.dataChannel.send(JSON.stringify(endMsg));
+    } catch (err) {
+      this.rejectPendingReceipt(err);
+    }
+
+    await receiptPromise;
     console.log(`[FileSender] Completed transfer for ${file.name} (CRC32: ${crc32Hex}) across ${channels.length} channel(s)`);
 
     this.emit('complete', {
@@ -326,6 +346,30 @@ export class FileSender {
       sha256: sha256Hex,
       channelCount: channels.length
     });
+  }
+
+  handleReceiveResult(message) {
+    const pending = this.pendingReceipt;
+    if (!pending || pending.id !== message.id) return false;
+
+    clearTimeout(pending.timeout);
+    this.pendingReceipt = null;
+    if (message.type === 'file-receive-reject') {
+      pending.reject(new Error(message.reason || 'Receiver rejected the file'));
+    } else if (message.checksumVerified !== true || message.receivedBytes !== pending.expectedBytes) {
+      pending.reject(new Error('Receiver could not verify the complete file'));
+    } else {
+      pending.resolve(message);
+    }
+    return true;
+  }
+
+  rejectPendingReceipt(error) {
+    if (!this.pendingReceipt) return;
+    const pending = this.pendingReceipt;
+    this.pendingReceipt = null;
+    clearTimeout(pending.timeout);
+    pending.reject(error);
   }
 
   pause() {
@@ -403,6 +447,7 @@ export class FileSender {
 
   cancel() {
     if (this.currentTransfer && !this.currentTransfer.cancelled) {
+      this.rejectPendingReceipt(new Error('Transfer cancelled'));
       this.currentTransfer.cancelled = true;
       if (this.pauseResolver) {
         const resolve = this.pauseResolver;
@@ -426,6 +471,7 @@ export class FileSender {
 
   handleRemoteCancel() {
     if (this.currentTransfer) {
+      this.rejectPendingReceipt(new Error('Transfer cancelled by peer'));
       this.currentTransfer.cancelled = true;
       if (this.pauseResolver) {
         const resolve = this.pauseResolver;

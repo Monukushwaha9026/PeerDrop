@@ -120,7 +120,7 @@ export function setupSignaling(wss) {
           const otherPeer = roomManager.getOtherPeer(ws);
           if (otherPeer) {
             console.log(`[WebRTC] Forwarding SDP Offer in room ${roomManager.getRoomCode(ws)}`);
-            safeSend(otherPeer, { type: 'offer', sdp: payload.sdp });
+            safeSend(otherPeer, { type: 'offer', sdp: payload.sdp, relayOnly: Boolean(payload.relayOnly) });
           } else {
             safeSend(ws, { type: 'error', error: 'NO_PEER', message: 'No peer found in room to receive offer.' });
           }

@@ -6,7 +6,7 @@
   <title>PeerDrop &mdash; Direct Peer-to-Peer File Transfer</title>
   <link rel="icon" type="image/svg+xml" href="/favicon.svg">
   <link rel="preload" as="image" href="/assets/cloud-upload.png">
-  <link rel="stylesheet" href="/css/style.css?v=2.4">
+  <link rel="stylesheet" href="/css/style.css?v=2.6">
 </head>
 <body>
   <!-- Ambient Liquid Glass Background Canvas -->
@@ -263,6 +263,11 @@
               <div class="peer-details">
                 <div class="peer-name">Paired Peer Device</div>
                 <div class="peer-transport" id="transport-info">Direct P2P &middot; Encrypted</div>
+                <div class="transfer-counts" aria-live="polite">
+                  <span>This device: Sent <strong id="sent-file-count">0</strong></span>
+                  <span aria-hidden="true">&middot;</span>
+                  <span>Received <strong id="received-file-count">0</strong></span>
+                </div>
               </div>
             </div>
 
@@ -283,7 +288,8 @@
               
               <!-- File Drop / Select Area (Primary Focal Point) -->
               <div class="file-drop-zone" id="file-drop-zone">
-                <input type="file" id="file-input" class="hidden-file-input" style="display:none;">
+                <input type="file" id="file-input" class="hidden-file-input" multiple style="display:none;">
+                <input type="file" id="folder-input" class="hidden-file-input" webkitdirectory directory multiple style="display:none;">
                 
                 <img 
                   src="/assets/cloud-upload.png" 
@@ -296,8 +302,8 @@
                   draggable="false"
                 >
                 
-                <div class="drop-title">Drag & drop a file here</div>
-                <div class="drop-subtitle">or choose from your device</div>
+                <div class="drop-title">Drag & drop files here</div>
+                <div class="drop-subtitle">or choose multiple files or a folder</div>
                 
                 <button id="btn-browse-file" class="btn btn-primary btn-pill btn-browse" type="button">
                   <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -305,7 +311,10 @@
                     <polyline points="17 8 12 3 7 8"></polyline>
                     <line x1="12" y1="3" x2="12" y2="15"></line>
                   </svg>
-                  <span>Select File</span>
+                  <span>Select Files</span>
+                </button>
+                <button id="btn-browse-folder" class="btn btn-secondary btn-pill btn-browse" type="button">
+                  <span>Select Folder</span>
                 </button>
               </div>
 
@@ -330,12 +339,14 @@
                   </button>
                 </div>
                 <div class="file-action-row">
+                  <button id="btn-add-files" class="btn btn-secondary-ghost btn-sm" type="button">Add Files</button>
+                  <button id="btn-add-folder" class="btn btn-secondary-ghost btn-sm" type="button">Add Folder</button>
                   <button id="btn-send-file" class="btn btn-primary btn-large" style="width:100%;" type="button">
                     <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                       <line x1="22" y1="2" x2="11" y2="13"></line>
                       <polygon points="22 2 15 22 11 13 2 9 22 2"></polygon>
                     </svg>
-                    <span>Send File Directly</span>
+                    <span>Send Files Directly</span>
                   </button>
                 </div>
               </div>
@@ -448,13 +459,26 @@
                     </svg>
                     <span>Download File</span>
                   </a>
-                  <button id="btn-receive-another" class="btn btn-ghost" type="button" style="margin-top:8px;">
+                  <button id="btn-delete-file" class="btn btn-secondary btn-large" type="button" style="width:100%;">
+                    Delete
+                  </button>
+                  <button id="btn-receive-another" class="btn btn-ghost" type="button">
                     Done
                   </button>
                 </div>
               </div>
 
+              <section class="received-files-panel" aria-labelledby="received-files-title">
+                <div class="received-files-header">
+                  <h3 id="received-files-title">Received files</h3>
+                  <span id="received-files-count">0</span>
+                </div>
+                <p id="received-files-empty" class="received-files-empty">No files received in this session.</p>
+                <div id="received-files-list" class="received-files-list" aria-live="polite"></div>
+              </section>
+
             </div>
+
           </div>
 
           <!-- RIGHT PANE: P2P CHAT UPGRADE -->
@@ -556,6 +580,6 @@
   </div>
 
   <!-- Scripts -->
-  <script type="module" src="/js/app.js?v=2.4"></script>
+  <script type="module" src="/js/app.js?v=2.8"></script>
 </body>
 </html>

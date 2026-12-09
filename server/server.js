@@ -27,7 +27,12 @@ app.use((req, res, next) => {
 
 // Serve static frontend assets with caching
 app.use(express.static(path.join(projectRoot, 'public'), {
-  maxAge: '1h'
+  maxAge: '1h',
+  setHeaders(res, filePath) {
+    if (['.html', '.js', '.css'].includes(path.extname(filePath))) {
+      res.setHeader('Cache-Control', 'no-cache');
+    }
+  }
 }));
 
 // Explicitly ensure assets directory is cached
@@ -50,10 +55,14 @@ app.get('/api/config', (req, res) => {
       ];
   iceServers.push({ urls: stunUrls });
 
-  // Optional TURN Configuration (Architectural Support)
-  if (process.env.TURN_SERVER) {
+  // TURN URLs may be supplied as a comma-separated list (UDP/TCP/TLS).
+  const turnUrls = (process.env.TURN_SERVER || '')
+    .split(',')
+    .map(url => url.trim())
+    .filter(Boolean);
+  if (turnUrls.length > 0) {
     const turnConfig = {
-      urls: process.env.TURN_SERVER,
+      urls: turnUrls.length === 1 ? turnUrls[0] : turnUrls,
     };
     if (process.env.TURN_USERNAME) {
       turnConfig.username = process.env.TURN_USERNAME;
